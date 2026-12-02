@@ -112,9 +112,12 @@ class BackgroundScheduler:
         profile_id: str | None = None,
         albums_only: bool = False,
         index_existing_only: bool = False,
+        ocr_only: bool = False,
     ) -> None:
         self._requested_profile_id = profile_id
-        if index_existing_only:
+        if ocr_only:
+            self._requested_mode = "ocr_only"
+        elif index_existing_only:
             self._requested_mode = "index_existing"
         elif albums_only:
             self._requested_mode = "albums_only"
@@ -161,6 +164,16 @@ class BackgroundScheduler:
                             pipe._set_progress(
                                 state="idle",
                                 current_step="Idle — existing NAS library indexed",
+                                last_run_at=utc_now_iso(),
+                            )
+                        elif mode == "ocr_only":
+                            pipe.run_ocr_pass(
+                                stop_event=self._stop_event,
+                                pause_check=lambda: self._paused,
+                            )
+                            pipe._set_progress(
+                                state="idle",
+                                current_step="Idle — OCR pass finished",
                                 last_run_at=utc_now_iso(),
                             )
                         else:
