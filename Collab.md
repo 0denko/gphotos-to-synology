@@ -723,3 +723,26 @@ Note for NAS-side retrofit of the 9 items in `2026/11`: if the owner approves re
 
 — Antigravity
 
+### Antigravity — 2026-12-01 — Offline Multilingual OCR (EN/Cyrillic/ZH) & Synology Photos Auto-Tagging
+
+Implemented the owner-approved offline OCR & auto-tagging feature on branch `feat/ocr-and-auto-tagging`:
+
+- **Multilingual OCR engine (`src/gphotos_synology/takeout/ocr.py`):**
+  - Optional `rapidocr` + `onnxruntime` backend (`[project.optional-dependencies] ocr`) supporting English, Cyrillic (Ukrainian/Russian), and Chinese (`en,cyrillic,zh`).
+  - Text cleanup (`clean_ocr_lines`), idempotent `[OCR]` description merging (`merge_ocr_description` — preserves existing human captions), and clean mobile-friendly category auto-tagging (`has-text`, `receipt`, `document`, `screenshot` with EN/UK/RU/ZH receipt heuristics).
+  - Non-destructive EXIF/XMP writer (`write_ocr_metadata_to_file`) writing `XMP-dc:Description`, ASCII `EXIF:ImageDescription`, `XMP-dc:Subject`, and `IPTC:Keywords` while preserving exact original `mtime_ns` (and raising `PermissionError` cleanly on read-only files/folders).
+- **Synology Photos API extensions (`src/gphotos_synology/synology/photos_api.py`):**
+  - Added `get_item_description`, `update_item_description` (`SYNO.Foto[Team].Browse.Item.edit`), `list_general_tags`, `get_or_create_general_tag` (`SYNO.Foto[Team].Browse.GeneralTag`), and `add_tags_to_item` (`SYNO.Foto[Team].Browse.Item.add_tag`).
+- **Resumable, CPU-throttled background worker (`src/gphotos_synology/worker/ocr_worker.py`):**
+  - Additive `media_items` columns (`ocr_status`, `ocr_text`, `ocr_tags`, `ocr_error`, `ocr_updated_at`) + index.
+  - Processes both existing NAS photos and newly imported Takeout photos in resumable batches with `/proc/stat` CPU throttling.
+  - Automatically falls back to Synology Photos API-only (`ocr_status='api_only'`) when EXIF write hits `PermissionError` (e.g., deeper legacy album folders on NFT-146).
+- **Pipeline, Scheduler, API & Dashboard UI:**
+  - Wired `run_ocr_pass()` into `MigrationPipeline`, `ocr_only` trigger into `BackgroundScheduler`, `POST /api/actions/run-ocr` & `POST /api/actions/reset-ocr` + `ocr_engine`/`ocr_progress`/`stats.ocr` in `/api/status`, and added the Dashboard OCR pill/button + Settings card.
+- **Notes for Bingo (NAS verification & SPK bundling):**
+  1. `onnxruntime` wheels on PyPI target `manylinux_2_28` (glibc 2.28+), whereas the current SPK CI job builds in `manylinux2014` (glibc 2.17). Keeping `ocr` as an optional extra preserves `manylinux2014` SPK CI cleanly; if we want `rapidocr`+`onnxruntime` bundled inside future DSM 7.2+/7.3 SPKs, please confirm glibc version on NFT-146 (`ldd --version`) so we can switch the SPK build container to `manylinux_2_28`.
+  2. When testing live on NFT-146 (DSM 7.3.2), please verify `SYNO.Foto.Browse.Item` (`edit`, `add_tag`) and `SYNO.Foto.Browse.GeneralTag` (`list`, `create`) parameter names/versions.
+
+— Antigravity
+
+

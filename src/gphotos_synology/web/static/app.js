@@ -249,6 +249,25 @@
     upBadge.textContent = String(qCount);
     upBadge.className = "pill " + (qCount > 0 ? "pill-warn" : "pill-muted");
     upBadge.classList.toggle("hidden", qCount === 0);
+
+    // Offline OCR status pill & engine availability badge
+    const ocrStats = stats.ocr || null;
+    const ocrPill = $("ocr-status-pill");
+    if (ocrPill && ocrStats && ocrStats.total > 0) {
+      const done = (ocrStats.done || 0) + (ocrStats.api_only || 0) + (ocrStats.empty || 0) + (ocrStats.skipped || 0);
+      ocrPill.textContent = `OCR: ${done.toLocaleString()}/${ocrStats.total.toLocaleString()} (${(ocrStats.with_text || 0).toLocaleString()} text)`;
+      ocrPill.classList.remove("hidden");
+    } else if (ocrPill) {
+      ocrPill.classList.add("hidden");
+    }
+
+    const ocrEngineEl = $("ocr-engine-status");
+    const ocrEngine = data.ocr_engine || null;
+    if (ocrEngineEl && ocrEngine) {
+      ocrEngineEl.textContent = ocrEngine.available ? `Engine: ${ocrEngine.engine}` : "Engine unavailable ([ocr] extra)";
+      ocrEngineEl.className = "pill " + (ocrEngine.available ? "pill-ok" : "pill-warn");
+      ocrEngineEl.title = ocrEngine.reason || "";
+    }
   }
 
   function renderUpgrades(upgrades) {
@@ -509,6 +528,33 @@
       showToast(err.message, true);
     }
   });
+
+  if ($("btn-run-ocr")) {
+    $("btn-run-ocr").addEventListener("click", async () => {
+      try {
+        await apiFetch("/api/actions/run-ocr", { method: "POST" });
+        showToast("Offline OCR & auto-tagging pass queued.");
+        await refreshDashboard();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  }
+
+  if ($("btn-reset-ocr")) {
+    $("btn-reset-ocr").addEventListener("click", async () => {
+      try {
+        const res = await apiFetch("/api/actions/reset-ocr", {
+          method: "POST",
+          body: JSON.stringify({ scope: "errors" }),
+        });
+        showToast(`Reset ${res.reset_count || 0} failed OCR item(s) to pending.`);
+        await refreshDashboard();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  }
 
   const handleSyncAlbums = async () => {
     try {
