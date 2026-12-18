@@ -87,7 +87,6 @@ jobs:
 
               # Smoke test the compiled standalone binary directly inside manylinux_2_28
               mkdir -p /tmp/smoke/config /tmp/smoke/work /tmp/smoke/inbox /tmp/smoke/photos
-          
               printf "smoke-proxy-secret" > /tmp/smoke/proxy.secret
               DATA_DIR=/tmp/smoke/config WORK_DIR=/tmp/smoke/work INBOX_DIR=/tmp/smoke/inbox PHOTOS_DIR=/tmp/smoke/photos \
                 PROXY_SECRET_FILE=/tmp/smoke/proxy.secret \
