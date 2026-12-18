@@ -52,6 +52,7 @@ class SynologyPhotosClient:
         self._syno_token: str | None = None
         self._folder_cache: dict[str, int] = {}
         self._album_cache: dict[str, int] | None = None
+        self._tag_cache: dict[str, int] | None = None
 
     def close(self) -> None:
         try:
@@ -75,6 +76,7 @@ class SynologyPhotosClient:
 
     def invalidate_album_cache(self) -> None:
         self._album_cache = None
+        self._tag_cache = None
 
     def _entry_request(
         self,
@@ -343,3 +345,115 @@ class SynologyPhotosClient:
             offset += limit
 
         return None
+
+    # ------------------------------------------------------------------
+    # Item descriptions & General Tags (for OCR searchability & mobile tags)
+    # ------------------------------------------------------------------
+    def get_item_description(self, item_id: int) -> str:
+        """Read an existing item's description from Synology Photos, or '' if absent."""
+        try:
+            data = self._entry_request(
+                f"{self._browse_prefix}.Item",
+                "get",
+                version=1,
+                params={
+                    "id": json.dumps([int(item_id)]),
+                    "additional": json.dumps(["description"]),
+                },
+            )
+            items = data.get("list") or []
+            if items and isinstance(items[0], dict):
+                additional = items[0].get("additional") or {}
+                desc = additional.get("description")
+                if isinstance(desc, str):
+                    return desc
+                raw = items[0].get("description")
+                if isinstance(raw, str):
+                    return raw
+        except SynologyAPIError as exc:
+            logger.debug("Could not read Synology item %s description: %s", item_id, exc)
+        return ""
+
+    def update_item_description(self, item_id: int, description: str) -> None:
+        """Update an indexed item's description in Synology Photos (immediately searchable)."""
+        self._entry_request(
+            f"{self._browse_prefix}.Item",
+            "edit",
+            version=1,
+            params={
+                "id": int(item_id),
+                "description": description,
+            },
+            use_post=True,
+        )
+
+    def list_general_tags(self) -> dict[str, int]:
+        """Return mapping of {tag_name_lower: tag_id} for Synology Photos General Tags."""
+        if self._tag_cache is not None:
+            return dict(self._tag_cache)
+
+        tags: dict[str, int] = {}
+        offset = 0
+        limit = 500
+        while True:
+            data = self._entry_request(
+                f"{self._browse_prefix}.GeneralTag",
+                "list",
+                version=1,
+                params={"offset": offset, "limit": limit},
+            )
+            batch = data.get("list") or []
+            for item in batch:
+                name = str(item.get("name", "")).strip()
+                if name and item.get("id") is not None:
+                    tags[name.lower()] = int(item["id"])
+            if len(batch) < limit:
+                break
+            offset += limit
+
+        self._tag_cache = tags
+        return dict(tags)
+
+    def get_or_create_general_tag(self, tag_name: str) -> int:
+        """Return the Synology Photos GeneralTag ID for `tag_name`, creating it if missing."""
+        clean = tag_name.strip()
+        if not clean:
+            raise ValueError("tag_name must be non-empty")
+        tags = self.list_general_tags()
+        key = clean.lower()
+        if key in tags:
+            return tags[key]
+
+        data = self._entry_request(
+            f"{self._browse_prefix}.GeneralTag",
+            "create",
+            version=1,
+            params={"name": clean},
+            use_post=True,
+        )
+        tag_obj = data.get("tag") or data
+        tag_id = int(tag_obj["id"])
+        if self._tag_cache is not None:
+            self._tag_cache[key] = tag_id
+        return tag_id
+
+    def add_tags_to_item(self, item_id: int, tag_ids: list[int]) -> None:
+        """Attach one or more GeneralTag IDs to an indexed Synology Photos item."""
+        unique_ids = list(dict.fromkeys(int(tid) for tid in tag_ids))
+        if not unique_ids:
+            return
+        try:
+            self._entry_request(
+                f"{self._browse_prefix}.Item",
+                "add_tag",
+                version=1,
+                params={
+                    "id": json.dumps([int(item_id)]),
+                    "tag": json.dumps(unique_ids),
+                },
+                use_post=True,
+            )
+        except SynologyAPIError:
+            self._tag_cache = None
+            raise
+

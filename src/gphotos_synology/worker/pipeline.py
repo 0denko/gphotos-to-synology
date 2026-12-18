@@ -112,14 +112,28 @@ class MigrationPipeline:
         db: StateDB,
         *,
         synology_client_factory: Callable[..., SynologyPhotosClient] | None = None,
+        ocr_backend: Any | None = None,
     ) -> None:
         self.config_manager = config_manager
         self.db = db
         self._synology_client_factory = synology_client_factory or SynologyPhotosClient
+        self._ocr_backend = ocr_backend
         self._progress_lock = threading.Lock()
         self._op_lock = threading.RLock()
         self._cpu_count = max(1, os.cpu_count() or 1)
         self._progress = PipelineProgress(cpu_count=self._cpu_count)
+        self._ocr_progress: dict[str, Any] = {
+            "state": "idle",
+            "processed": 0,
+            "total": 0,
+            "with_text": 0,
+            "api_only": 0,
+            "rate_per_min": 0.0,
+            "eta_seconds": None,
+            "cpu_pct": None,
+            "throttled": False,
+            "current_file": "",
+        }
         self._rate_samples: deque[tuple[float, int]] = deque()
         self._rate_phase_key: tuple[str, str] = ("idle", "")
         self._last_cpu_wall = time.monotonic()
@@ -184,6 +198,14 @@ class MigrationPipeline:
         with self._progress_lock:
             self._sample_cpu_locked(time.monotonic())
             return self._progress.to_dict()
+
+    def get_ocr_progress(self) -> dict[str, Any]:
+        with self._progress_lock:
+            return dict(self._ocr_progress)
+
+    def _set_ocr_progress(self, **kwargs: Any) -> None:
+        with self._progress_lock:
+            self._ocr_progress.update(kwargs)
 
     def _set_progress(self, **kwargs: Any) -> None:
         with self._progress_lock:
@@ -396,6 +418,17 @@ class MigrationPipeline:
                     synced_count = self.sync_pending_albums()
                     summary["albums_synced"] = synced_count
 
+                # 3.5. Optional offline OCR & auto-tagging pass (isolated so errors don't abort cycle)
+                if settings.ocr_enabled:
+                    try:
+                        ocr_stats = self.run_ocr_pass()
+                        summary["ocr_processed"] = ocr_stats["processed"]
+                    except Exception as exc:
+                        err_msg = f"OCR pass failed: {exc}"
+                        self._log("ERROR", "ocr", err_msg)
+                        self._set_progress(last_error=err_msg)
+                        summary["errors"] += 1
+
                 # 4. Annual Google Takeout renewal check
                 self._check_renewal_reminder()
 
@@ -412,6 +445,77 @@ class MigrationPipeline:
                 summary["errors"] += 1
 
             return summary
+
+    def run_ocr_pass(
+        self,
+        *,
+        stop_event: threading.Event | None = None,
+        pause_check: Callable[[], bool] | None = None,
+        backend: Any | None = None,
+        max_items: int | None = None,
+    ) -> dict[str, Any]:
+        """Run a resumable, CPU-throttled OCR + auto-tagging pass over pending media_items."""
+        from gphotos_synology.worker.ocr_worker import OcrWorker
+
+        with self._op_lock:
+            settings = self.config_manager.settings
+            worker = OcrWorker(
+                settings,
+                self.db,
+                backend=backend or self._ocr_backend,
+                synology_client_factory=self._synology_client_factory,
+            )
+            self._set_progress(
+                state="ocr",
+                current_archive="",
+                current_step="Running offline OCR & auto-tagging pass",
+            )
+            self._set_ocr_progress(state="running")
+
+            def _on_progress(snap: dict[str, Any]) -> None:
+                self._set_ocr_progress(**snap)
+                self._set_progress(
+                    state="ocr",
+                    current_step=(
+                        f"OCR: {snap['processed']}/{snap['total']} "
+                        f"({snap['with_text']} with text)"
+                    ),
+                    processed_files=int(snap["processed"]),
+                    total_files=int(snap["total"]),
+                    index_throttled=bool(snap.get("throttled", False)),
+                )
+
+            summary = worker.run(
+                max_items=max_items,
+                stop_event=stop_event,
+                pause_check=pause_check,
+                on_progress=_on_progress,
+            )
+            self._set_ocr_progress(
+                state="paused" if summary.stopped_early else "idle",
+                processed=summary.processed,
+                with_text=summary.with_text,
+                api_only=summary.api_only,
+                current_file="",
+                throttled=False,
+            )
+            if summary.processed > 0:
+                self._log(
+                    "INFO",
+                    "ocr",
+                    f"OCR pass processed {summary.processed} item(s): "
+                    f"{summary.with_text} with text ({summary.api_only} API-only), "
+                    f"{summary.empty} no text, {summary.skipped} skipped, {summary.errors} errors",
+                )
+            return {
+                "processed": summary.processed,
+                "with_text": summary.with_text,
+                "api_only": summary.api_only,
+                "empty": summary.empty,
+                "skipped": summary.skipped,
+                "errors": summary.errors,
+                "stopped_early": summary.stopped_early,
+            }
 
     def _process_inbox_archive(self, item: InboxArchiveItem) -> bool:
         settings = self.config_manager.settings

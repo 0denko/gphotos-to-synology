@@ -145,6 +145,10 @@
           <div class="progress-footer">
             <span id="progress-detail" class="muted">Idle</span>
             <div class="inline-actions">
+              <span id="ocr-status-pill" class="pill pill-muted hidden">OCR: --</span>
+              <button id="btn-run-ocr" class="btn btn-sm btn-secondary" type="button">
+                Run OCR &amp; Tagging
+              </button>
               <button id="btn-index-existing" class="btn btn-sm btn-secondary" type="button">
                 Index Existing NAS Photos
               </button>
@@ -470,6 +474,62 @@
               <input id="write_album_tags" name="write_album_tags" type="checkbox" />
               <span>Write Google Photos album &amp; people names into XMP keyword tags</span>
             </label>
+          </div>
+
+          <!-- Offline OCR & Auto-Tagging Card -->
+          <div class="card">
+            <div class="card-header">
+              <h2>Offline OCR &amp; Auto-Tagging (Synology Photos Search)</h2>
+              <span id="ocr-engine-status" class="pill pill-muted">Checking engine…</span>
+            </div>
+
+            <label class="checkbox-row">
+              <input id="ocr_enabled" name="ocr_enabled" type="checkbox" />
+              <span>Enable resumable background OCR on existing &amp; newly imported photos (appends <code>[OCR]</code> text to Description)</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="ocr_auto_tag" name="ocr_auto_tag" type="checkbox" />
+              <span>Auto-attach clean mobile-app category tags (<code>has-text</code>, <code>receipt</code>, <code>document</code>, <code>screenshot</code>)</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="ocr_write_exif" name="ocr_write_exif" type="checkbox" />
+              <span>Write OCR description &amp; tags into EXIF/XMP (falls back to Synology Photos API on read-only folders)</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="ocr_write_synology_api" name="ocr_write_synology_api" type="checkbox" />
+              <span>Update Synology Photos API description &amp; General Tags for instant mobile/web search</span>
+            </label>
+
+            <div class="row-2">
+              <div class="field">
+                <label for="ocr_languages">OCR Languages</label>
+                <input id="ocr_languages" name="ocr_languages" type="text" placeholder="en,cyrillic,zh" />
+                <small class="hint">
+                  Comma-separated: <code>en</code> (English), <code>cyrillic</code> (Ukrainian/Russian), <code>zh</code> (Chinese).
+                </small>
+              </div>
+              <div class="field">
+                <label for="ocr_min_confidence">Min Confidence (0.10 – 0.99)</label>
+                <input id="ocr_min_confidence" name="ocr_min_confidence" type="number" min="0.1" max="0.99" step="0.05" />
+              </div>
+            </div>
+
+            <div class="row-2">
+              <div class="field">
+                <label for="ocr_throttle_cpu_pct">OCR CPU Throttle Threshold (%)</label>
+                <input id="ocr_throttle_cpu_pct" name="ocr_throttle_cpu_pct" type="number" min="30" max="100" step="1" />
+              </div>
+              <div class="field">
+                <label for="ocr_yield_cpu_pct">OCR CPU Hard-Yield Threshold (%)</label>
+                <input id="ocr_yield_cpu_pct" name="ocr_yield_cpu_pct" type="number" min="40" max="100" step="1" />
+              </div>
+            </div>
+
+            <div class="inline-actions">
+              <button id="btn-reset-ocr" class="btn btn-sm btn-secondary" type="button">
+                Retry Failed OCR Items
+              </button>
+            </div>
           </div>
 
           <!-- Notifications Card -->

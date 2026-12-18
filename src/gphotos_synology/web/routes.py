@@ -25,6 +25,7 @@ from gphotos_synology.sources.gdrive import GoogleDriveClient
 from gphotos_synology.synology.photos_api import SynologyPhotosClient
 from gphotos_synology.takeout.extractor import get_free_disk_gb
 from gphotos_synology.takeout.metadata import exiftool_available
+from gphotos_synology.takeout.ocr import ocr_engine_info
 from gphotos_synology.web.security import (
     SESSION_COOKIE_NAME,
     assert_admin,
@@ -225,6 +226,8 @@ def create_api_router() -> APIRouter:
             "gdrive_connected": conn_status["connected"],
             "gdrive_auth_error": conn_status["error"],
             "exiftool_available": exiftool_available(settings.exiftool_path),
+            "ocr_engine": ocr_engine_info(),
+            "ocr_progress": pctx.pipeline.get_ocr_progress(),
             "synology_api_enabled": settings.synology_api_enabled,
             "photos_dir_writable": settings.is_photos_dir_writable(),
             "photos_dir": str(settings.photos_dir),
@@ -401,6 +404,44 @@ def create_api_router() -> APIRouter:
         app_ctx.scheduler.trigger_now(profile_id=pctx.profile.id, albums_only=True)
         pctx.db.log_event("INFO", "dashboard", "Manual Synology album sync triggered")
         return {"ok": True, "message": "Album sync queued"}
+
+    @router.post("/actions/run-ocr")
+    def trigger_ocr(request: Request, profile: str | None = None) -> dict[str, Any]:
+        app_ctx = _app_ctx(request)
+        pctx = _profile_ctx(request, profile)
+        if app_ctx.scheduler.is_paused:
+            raise HTTPException(status_code=409, detail="Worker is paused. Resume before running OCR.")
+        engine = ocr_engine_info()
+        if not engine["available"]:
+            raise HTTPException(status_code=503, detail=engine["reason"])
+        app_ctx.scheduler.trigger_now(profile_id=pctx.profile.id, ocr_only=True)
+        pctx.db.log_event(
+            "INFO",
+            "dashboard",
+            f"Manual OCR & auto-tagging pass queued for '{pctx.profile.display_name}'",
+        )
+        return {"ok": True, "message": "OCR & auto-tagging pass queued"}
+
+    @router.post("/actions/reset-ocr")
+    def reset_ocr(
+        request: Request,
+        payload: dict[str, Any] | None = None,
+        profile: str | None = None,
+    ) -> dict[str, Any]:
+        pctx = _profile_ctx(request, profile)
+        scope = str((payload or {}).get("scope", "errors")).strip().lower()
+        statuses = (
+            ("done", "api_only", "empty", "skipped", "error")
+            if scope == "all"
+            else ("error",)
+        )
+        count = pctx.db.reset_ocr_status(statuses=statuses)
+        pctx.db.log_event(
+            "INFO",
+            "dashboard",
+            f"Reset {count} item(s) to pending OCR (scope={scope})",
+        )
+        return {"ok": True, "reset_count": count, "scope": scope}
 
     @router.post("/actions/pause")
     def pause_worker(request: Request) -> dict[str, Any]:

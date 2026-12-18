@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from collections.abc import Iterator
@@ -102,6 +103,11 @@ CREATE TABLE IF NOT EXISTS media_items (
     exif_status TEXT NOT NULL DEFAULT 'none',  -- repaired | mtime_only | existing | skipped | error | none
     source_archive_id INTEGER REFERENCES archives(id) ON DELETE SET NULL,
     synology_item_id INTEGER,                  -- Resolved Synology Photos item ID (optional API mode)
+    ocr_status TEXT NOT NULL DEFAULT 'pending', -- pending | done | api_only | empty | skipped | error
+    ocr_text TEXT NOT NULL DEFAULT '',
+    ocr_tags TEXT NOT NULL DEFAULT '',          -- JSON array of auto-applied category tags
+    ocr_error TEXT NOT NULL DEFAULT '',
+    ocr_updated_at TEXT,
     created_at TEXT NOT NULL
 );
 
@@ -244,6 +250,11 @@ class StateDB:
                 ("visual_status", "TEXT NOT NULL DEFAULT ''"),
                 ("origin", "TEXT NOT NULL DEFAULT 'takeout'"),
                 ("file_mtime_ns", "INTEGER NOT NULL DEFAULT 0"),
+                ("ocr_status", "TEXT NOT NULL DEFAULT 'pending'"),
+                ("ocr_text", "TEXT NOT NULL DEFAULT ''"),
+                ("ocr_tags", "TEXT NOT NULL DEFAULT ''"),
+                ("ocr_error", "TEXT NOT NULL DEFAULT ''"),
+                ("ocr_updated_at", "TEXT"),
             ]
             for col_name, col_def in media_migrations:
                 if col_name not in existing_media_cols:
@@ -270,6 +281,7 @@ class StateDB:
                 "CREATE INDEX IF NOT EXISTS idx_media_pixel_hash ON media_items(pixel_sha256)"
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_media_dhash ON media_items(dhash)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_media_ocr_status ON media_items(ocr_status)")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_dhash_buckets_media_id ON media_dhash_buckets(media_id)"
             )
@@ -1401,4 +1413,115 @@ class StateDB:
                 "pending_album_items": int(album_row["pending_memberships"] or 0),
                 "quality_upgrades_count": int(upgrade_row["total_upgrades"] or 0),
                 "quarantined_count": int(upgrade_row["quarantined_count"] or 0),
+                "ocr": self.get_ocr_stats(),
             }
+
+    # ------------------------------------------------------------------
+    # OCR tracking & resumable background queue
+    # ------------------------------------------------------------------
+    def list_pending_ocr_items(self, limit: int = 500) -> list[dict[str, Any]]:
+        """Return media items awaiting OCR processing, ordered oldest-first."""
+        with self.transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    id, dest_rel_path, original_filename, width, height,
+                    synology_item_id, file_size, file_mtime_ns
+                FROM media_items
+                WHERE ocr_status = 'pending'
+                ORDER BY id ASC
+                LIMIT ?
+                """,
+                (max(1, int(limit)),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def update_media_ocr(
+        self,
+        media_id: int,
+        *,
+        ocr_status: str,
+        ocr_text: str = "",
+        ocr_tags: list[str] | None = None,
+        ocr_error: str = "",
+        final_sha256: str | None = None,
+        file_size: int | None = None,
+        file_mtime_ns: int | None = None,
+        synology_item_id: int | None = None,
+    ) -> None:
+        """Record OCR outcome for a media item and refresh file metadata if EXIF was updated."""
+        now = utc_now_iso()
+        tags_json = json.dumps(ocr_tags or [], ensure_ascii=False)
+        sets = [
+            "ocr_status = ?",
+            "ocr_text = ?",
+            "ocr_tags = ?",
+            "ocr_error = ?",
+            "ocr_updated_at = ?",
+        ]
+        params: list[Any] = [ocr_status, ocr_text, tags_json, ocr_error[:500], now]
+        if final_sha256 is not None:
+            sets.append("final_sha256 = ?")
+            params.append(final_sha256)
+        if file_size is not None:
+            sets.append("file_size = ?")
+            params.append(file_size)
+        if file_mtime_ns is not None:
+            sets.append("file_mtime_ns = ?")
+            params.append(file_mtime_ns)
+        if synology_item_id is not None:
+            sets.append("synology_item_id = ?")
+            params.append(synology_item_id)
+        params.append(media_id)
+        with self.transaction() as conn:
+            conn.execute(
+                f"UPDATE media_items SET {', '.join(sets)} WHERE id = ?",
+                params,
+            )
+
+    def reset_ocr_status(self, *, statuses: tuple[str, ...] = ("error",)) -> int:
+        """Reset matching media_items back to ocr_status='pending' for re-processing."""
+        allowed = {"done", "api_only", "empty", "skipped", "error"}
+        targets = [s for s in statuses if s in allowed]
+        if not targets:
+            return 0
+        placeholders = ", ".join("?" for _ in targets)
+        with self.transaction() as conn:
+            cur = conn.execute(
+                f"""
+                UPDATE media_items
+                SET ocr_status = 'pending', ocr_error = '', ocr_updated_at = NULL
+                WHERE ocr_status IN ({placeholders})
+                """,
+                targets,
+            )
+            return int(cur.rowcount or 0)
+
+    def get_ocr_stats(self) -> dict[str, int]:
+        """Return aggregate OCR progress counts across media_items."""
+        with self.transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total,
+                    SUM(CASE WHEN ocr_status = 'pending' THEN 1 ELSE 0 END) AS pending,
+                    SUM(CASE WHEN ocr_status = 'done' THEN 1 ELSE 0 END) AS done,
+                    SUM(CASE WHEN ocr_status = 'api_only' THEN 1 ELSE 0 END) AS api_only,
+                    SUM(CASE WHEN ocr_status = 'empty' THEN 1 ELSE 0 END) AS empty,
+                    SUM(CASE WHEN ocr_status = 'skipped' THEN 1 ELSE 0 END) AS skipped,
+                    SUM(CASE WHEN ocr_status = 'error' THEN 1 ELSE 0 END) AS error,
+                    SUM(CASE WHEN ocr_text != '' THEN 1 ELSE 0 END) AS with_text
+                FROM media_items
+                """
+            ).fetchone()
+            return {
+                "total": int(row["total"] or 0),
+                "pending": int(row["pending"] or 0),
+                "done": int(row["done"] or 0),
+                "api_only": int(row["api_only"] or 0),
+                "empty": int(row["empty"] or 0),
+                "skipped": int(row["skipped"] or 0),
+                "error": int(row["error"] or 0),
+                "with_text": int(row["with_text"] or 0),
+            }
+

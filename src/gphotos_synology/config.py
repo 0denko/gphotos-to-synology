@@ -143,6 +143,18 @@ class Settings(BaseSettings):
     synology_ca_cert: str = Field(default="")
     synology_album_sync_retry_minutes: int = Field(default=15, ge=1, le=1440)
 
+    # Optional offline OCR & Synology Photos auto-tagging
+    ocr_enabled: bool = Field(default=False)
+    ocr_languages: str = Field(default="en,cyrillic,zh")
+    ocr_auto_tag: bool = Field(default=True)
+    ocr_write_exif: bool = Field(default=True)
+    ocr_write_synology_api: bool = Field(default=True)
+    ocr_min_confidence: float = Field(default=0.65, ge=0.1, le=0.99)
+    ocr_max_chars: int = Field(default=1500, ge=100, le=10000)
+    ocr_workers: int = Field(default=1, ge=1, le=4)
+    ocr_throttle_cpu_pct: int = Field(default=75, ge=30, le=100)
+    ocr_yield_cpu_pct: int = Field(default=90, ge=40, le=100)
+
     # Notifications
     webhook_url: str = Field(default="")
     webhook_type: Literal["generic", "discord", "slack", "ntfy"] = Field(default="generic")
@@ -241,6 +253,20 @@ class Settings(BaseSettings):
         # Do not force-create photos_dir if its parent (e.g. /volume1) is not writable
         # and Synology Shared Space (/volume1/photo) was never enabled.
 
+    @property
+    def ocr_models_dir(self) -> Path:
+        return self.data_dir / "models" / "ocr"
+
+    def ocr_language_set(self) -> set[str]:
+        """Return normalized enabled OCR language keys (subset of {'en', 'cyrillic', 'zh'})."""
+        valid = {"en", "cyrillic", "zh"}
+        parsed = {
+            part.strip().lower()
+            for part in self.ocr_languages.split(",")
+            if part.strip().lower() in valid
+        }
+        return parsed or {"en"}
+
     def is_photos_dir_writable(self) -> bool:
         """Return True if photos_dir is writable OR does not exist (e.g., unused Shared Space).
 
@@ -286,6 +312,16 @@ MUTABLE_UI_FIELDS: set[str] = {
     "synology_space",
     "synology_verify_ssl",
     "synology_album_sync_retry_minutes",
+    "ocr_enabled",
+    "ocr_languages",
+    "ocr_auto_tag",
+    "ocr_write_exif",
+    "ocr_write_synology_api",
+    "ocr_min_confidence",
+    "ocr_max_chars",
+    "ocr_workers",
+    "ocr_throttle_cpu_pct",
+    "ocr_yield_cpu_pct",
     "webhook_url",
     "webhook_type",
     "smtp_host",

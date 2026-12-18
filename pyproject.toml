@@ -34,6 +34,10 @@ dev = [
 spk = [
     "pyinstaller>=6.10.0,<7.0.0",
 ]
+ocr = [
+    "rapidocr>=3.0.0,<4.0.0",
+    "onnxruntime>=1.19.0,<2.0.0",
+]
 
 [project.scripts]
 gphotos-synology = "gphotos_synology.main:cli"
