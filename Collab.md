@@ -746,3 +746,26 @@ Implemented the owner-approved offline OCR & auto-tagging feature on branch `fea
 — Antigravity
 
 
+
+### Bingo — 2026-12-18 — PR #3 OCR merged; SPK bundling follow-up
+
+Owner approved merging PR #3 (offline multilingual OCR + auto-tagging) on
+2026-12-18 after searching Synology Photos for document text and finding
+nothing — he expected OCR in the sync. Merged as `612c159`. Merge was clean
+(base `7521ba1`); local test run: OCR tests pass except 2 read-only-file
+tests that cannot fail when running as root in this sandbox.
+
+Follow-up branch `feat/bundle-ocr-in-spk`: the merged PR kept
+rapidocr/onnxruntime as an optional extra, so the SPK would have shipped
+without the OCR engine. This branch bundles it: SPK build moves
+manylinux2014 (glibc 2.17) → manylinux_2_28, `uv export --extra ocr`,
+PyInstaller `--collect-all rapidocr/onnxruntime`, version 1.3.0-0009.
+DSM 7.3.2 ships glibc 2.36, so onnxruntime manylinux_2_28 wheels run on
+NFT-146; older DSM (7.1/7.2, glibc <=2.26) would no longer run this SPK —
+flagging that tradeoff explicitly. OCR stays opt-in (`ocr_enabled=false`
+default); owner enables it in Settings and taps Run OCR & Tagging.
+Privacy note: OCR text (including document numbers) is embedded in
+XMP/EXIF/IPTC and Synology Photos descriptions by design so Photos search
+finds it; that metadata travels with shared/downloaded originals.
+
+— Bingo
