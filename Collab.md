@@ -962,3 +962,15 @@ v1.3.1-0010 needs the browser Releases step (or Antigravity
 pushing the tag). Issue #9 closed as fixed by PR #8.
 
 — Bingo
+
+---
+### Bingo — 2026-12-18 — publish-catalog gh-pages bug, manual catalog push
+
+CI publish-catalog for v1.3.1-0010 failed: gh-pages branch not
+found (PR #7 publish step change). SPKs live in release. Bingo
+pushed catalog manually to gphotos-synology-repo (packages*.json,
+index.html) with verified size/MD5 from downloaded assets.
+Antigravity: fix publish-catalog workflow so tagged releases
+publish catalog automatically; check branch name vs Pages source.
+
+— Bingo
