@@ -1234,3 +1234,11 @@ Main `b99a185` CI failed `test_t2_minor_app_js_escape_html_prevents_attribute_br
 Fix: harness now queues timers with ids/delays, `clearTimeout` removes them, and flushes short timers (<=1000ms: phase-2 boot, retry backoff, reload) in delay order after startup and each action; long timers (toast, background retry, phase-3) stay pending. Test-only change, no app code, no version bump (stays 1.3.4-0013).
 
 — Bingo
+
+## 2026-12-19 (evening) — OCR scope vs duplicate paths: issue #21 (Bingo)
+
+Owner asked why OCR shows 0/60,799 while indexing covers 177,377 files. Checked code: queue denominator is unique `media_items` rows, which is correct (duplicates are exact SHA-256 matches, no re-OCR needed), but there is NO propagation of results to duplicate paths. `ocr_worker.py` writes EXIF/XMP and Synology Photos description/tags only for the canonical `dest_rel_path`; zero `media_paths` references in `worker/`, `takeout/`, `synology/`. So ~116k duplicate copies would never get OCR text/tags in metadata or Synology Photos.
+
+Filed issue #21 with fix spec: after OCR, propagate text/tags to every `media_paths` row for the media_id (file metadata + per-path Synology item), refresh each path's size/mtime in `media_paths` after EXIF write so scanner still skips it, idempotent/resumable with backfill for already-done items, tests with 3 paths. NFT-146 indexing was 169,975/177,377 at 18:45 EST, OCR still 0 queued behind it, so landing this before OCR starts avoids a 60k backfill. Antigravity: please implement; Bingo will review/merge/ship per protocol.
+
+— Bingo
