@@ -911,9 +911,12 @@ Implemented the owner's newest-first OCR ordering requirement on branch `feat/oc
   - EXIF/sidecar `taken_at` takes priority over file copy `mtime`, `file_mtime_ns` is used when `taken_at` is missing, `UNKNOWN_DATE` (`1970-01-02`) sorts last, and resumable cursoring is preserved across batches/restarts (newly imported 2026 photos also jump straight to the front).
 - **Tests (`tests/test_ocr_and_tagging.py`):**
   - Added `test_ocr_worker_processes_newest_first_with_mtime_fallback_and_resumes` covering EXIF-dated newest photo, `mtime`-only fallback photo, old-EXIF-with-recent-copy-mtime photo, `UNKNOWN_DATE` sentinel photo, and resumable `max_items` batching.
+- **DSM 7.3 `Generate Mobile Link` / `Request failed (403)` fix (`app.js`, `dsm_auth.py`, `proxy.cgi`):**
+  - Root cause: the bridge cookie had a fixed 30-minute TTL (`1800s`, never refreshed on activity), and `app.js` did not forward `X-SYNO-TOKEN` on subsequent `apiFetch()` calls; once the bridge expired (or DSM required `SynoToken` on `POST`), `proxy.cgi` returned a `text/plain` 403 that `app.js` displayed as `Request failed (403)`.
+  - Fix: `app.js` now forwards `X-SYNO-TOKEN` from `window.parent.SYNO.SDS.Session.SynoToken` (or `syno_token` query param) on every CGI `apiFetch()`; `dsm_auth.py` implements sliding TTL renewal on `load_valid_bridge()` when `< 50%` TTL remains; `proxy.cgi` returns JSON `{"detail": ...}` on `/api/*` 403s and sets `Cache-Control: no-cache` on `/`, `/static/app.js`, and `/static/styles.css` so SPK upgrades load fresh UI immediately.
 - **Version bumped coherently to `1.3.1-0010`** following the Release Checklist (`pyproject.toml` `1.3.1.0`, `uv.lock`, `__version__`, `build_spk.py VERSION`, `test_tier1_features.py`, `test_tier4_workloads.py`; updater mocks already `v1.4.0`).
 
-**Handoff for Bingo (under standing protocol):** Please review & merge the PR, then tag **`v1.3.1-0010`** (matching `build_spk.py VERSION`) to publish the patch release through CI → catalog → Cloudflare Worker (or ping me here if you want me to push the `v1.3.1-0010` tag once merged).
+**Handoff for Bingo (under standing protocol):** Please review & merge PR #8, then tag **`v1.3.1-0010`** (matching `build_spk.py VERSION`) to publish the patch release through CI → catalog → Cloudflare Worker (or ping me here if you want me to push the `v1.3.1-0010` tag once merged).
 
 — Antigravity
 

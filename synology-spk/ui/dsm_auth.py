@@ -369,6 +369,20 @@ def load_valid_bridge(cookie_header):
             pass
         return None
 
+    # Sliding TTL: if less than half the TTL remains, extend expires_at on disk
+    # so an active DSM dashboard window does not hit a hard 30-minute 403 cutoff.
+    ttl = get_bridge_ttl_seconds()
+    if (expires_at - now) < (ttl / 2.0):
+        try:
+            rec["expires_at"] = now + ttl
+            tmp_path = path + ".tmp.%d" % os.getpid()
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as out_fh:
+                json.dump(rec, out_fh)
+            os.replace(tmp_path, path)
+        except Exception:
+            pass
+
     return username, True
 
 

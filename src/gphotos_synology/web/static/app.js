@@ -64,14 +64,45 @@
       .replace(/'/g, "&#39;");
   }
 
+  function getDsmSynoToken() {
+    if (!IS_CGI_PROXY) return "";
+    try {
+      const sess =
+        (window.parent && window.parent.SYNO && window.parent.SYNO.SDS && window.parent.SYNO.SDS.Session) ||
+        (window.SYNO && window.SYNO.SDS && window.SYNO.SDS.Session) ||
+        null;
+      const fromSess = sess && (sess.SynoToken || sess.synoToken);
+      if (typeof fromSess === "string" && fromSess.trim()) {
+        return fromSess.trim();
+      }
+    } catch {
+      // Ignore cross-origin parent access errors
+    }
+    try {
+      const qs = new URLSearchParams(window.location.search || "");
+      const fromUrl = qs.get("syno_token") || qs.get("SynoToken") || "";
+      if (fromUrl.trim()) return fromUrl.trim();
+    } catch {
+      // Ignore malformed query strings
+    }
+    return "";
+  }
+
   async function apiFetch(url, options = {}) {
     const { headers: customHeaders, ...restOptions } = options;
+    const synoToken = getDsmSynoToken();
+    const baseHeaders = {
+      "Content-Type": "application/json",
+      "X-Profile-Id": activeProfileId,
+      "X-Requested-With": "XMLHttpRequest",
+    };
+    if (synoToken) {
+      baseHeaders["X-SYNO-TOKEN"] = synoToken;
+    }
     const resp = await fetch(urlFor(url), {
       ...restOptions,
       headers: {
-        "Content-Type": "application/json",
-        "X-Profile-Id": activeProfileId,
-        "X-Requested-With": "XMLHttpRequest",
+        ...baseHeaders,
         ...(customHeaders || {}),
       },
     });

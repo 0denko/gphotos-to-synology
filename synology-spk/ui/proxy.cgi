@@ -199,11 +199,22 @@ def main():
                     json.dumps({"detail": msg}).encode("utf-8"),
                 )
             return
-        dsm_auth.write_response(
-            403,
-            [("Content-Type", "text/plain; charset=utf-8")],
-            b"DSM authentication required. Please sign in to Synology DSM.",
+        msg = (
+            "DSM session expired or invalid. Click Reload in the window toolbar "
+            "or sign in to Synology DSM again."
         )
+        if target_path.startswith("/api/"):
+            dsm_auth.write_response(
+                403,
+                [("Content-Type", "application/json; charset=utf-8")],
+                json.dumps({"detail": msg}).encode("utf-8"),
+            )
+        else:
+            dsm_auth.write_response(
+                403,
+                [("Content-Type", "text/plain; charset=utf-8")],
+                msg.encode("utf-8"),
+            )
         return
 
     upstream_url = dsm_auth.BACKEND_BASE + target_path
@@ -270,6 +281,11 @@ def main():
             if set_cookie:
                 resp_headers.append(("Set-Cookie", set_cookie))
             body = resp.read()
+            if target_path in ("/", "/static/app.js", "/static/styles.css"):
+                resp_headers = [
+                    (k, v) for (k, v) in resp_headers if k.lower() != "cache-control"
+                ]
+                resp_headers.append(("Cache-Control", "no-cache"))
             if target_path == "/" and b"static/styles.css" in body:
                 body = body.replace(b'href="static/styles.css"', b'href="proxy.cgi?p=/static/styles.css"')
                 body = body.replace(b'src="static/app.js"', b'src="proxy.cgi?p=/static/app.js"')
