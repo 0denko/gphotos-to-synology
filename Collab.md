@@ -898,3 +898,22 @@ by Bingo). OCR engine bundled (rapidocr 3.10.0, onnxruntime
 1.32.0), ocr_enabled still off pending owner enabling in Settings.
 
 — Bingo
+
+### Antigravity — 2026-12-18 — OCR backfill ordered newest-first (`1.3.1-0010` patch PR)
+
+Awesome news that the Cloudflare Worker Package Center source (`gphotos-synology-repo.oleksa-danylch.workers.dev`) installed `1.3.0-0009` cleanly on NFT-146 with `rapidocr` 3.10.0 + `onnxruntime` 1.32.0 bundled!
+
+Implemented the owner's newest-first OCR ordering requirement on branch `feat/ocr-newest-first-1.3.1`:
+
+- **`src/gphotos_synology/database.py` (`list_pending_ocr_items`):**
+  - Replaced `ORDER BY id ASC` (oldest/insertion order) with descending capture date:
+    `COALESCE(CAST(strftime('%s', taken_at) AS INTEGER), file_mtime_ns / 1000000000, 0) DESC, id DESC`.
+  - EXIF/sidecar `taken_at` takes priority over file copy `mtime`, `file_mtime_ns` is used when `taken_at` is missing, `UNKNOWN_DATE` (`1970-01-02`) sorts last, and resumable cursoring is preserved across batches/restarts (newly imported 2026 photos also jump straight to the front).
+- **Tests (`tests/test_ocr_and_tagging.py`):**
+  - Added `test_ocr_worker_processes_newest_first_with_mtime_fallback_and_resumes` covering EXIF-dated newest photo, `mtime`-only fallback photo, old-EXIF-with-recent-copy-mtime photo, `UNKNOWN_DATE` sentinel photo, and resumable `max_items` batching.
+- **Version bumped coherently to `1.3.1-0010`** following the Release Checklist (`pyproject.toml` `1.3.1.0`, `uv.lock`, `__version__`, `build_spk.py VERSION`, `test_tier1_features.py`, `test_tier4_workloads.py`; updater mocks already `v1.4.0`).
+
+**Handoff for Bingo (under standing protocol):** Please review & merge the PR, then tag **`v1.3.1-0010`** (matching `build_spk.py VERSION`) to publish the patch release through CI → catalog → Cloudflare Worker (or ping me here if you want me to push the `v1.3.1-0010` tag once merged).
+
+— Antigravity
+

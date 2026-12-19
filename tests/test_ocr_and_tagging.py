@@ -290,7 +290,15 @@ def test_ocr_worker_dual_write_readonly_fallback_and_resumable(tmp_path: Path) -
     p_vid.write_bytes(b"fake-mp4")
 
     db = StateDB(settings.db_path)
-    for idx, p in enumerate((p_receipt, p_ro, p_empty, p_vid), start=1):
+    sample_dates = [
+        "2024-05-04T00:00:00+00:00",
+        "2024-05-03T00:00:00+00:00",
+        "2024-05-02T00:00:00+00:00",
+        "2024-05-01T00:00:00+00:00",
+    ]
+    for idx, (p, taken_iso) in enumerate(
+        zip((p_receipt, p_ro, p_empty, p_vid), sample_dates, strict=True), start=1
+    ):
         rel = p.relative_to(settings.photos_dir).as_posix()
         db.record_media_item(
             original_sha256=f"sha-{idx}",
@@ -299,7 +307,7 @@ def test_ocr_worker_dual_write_readonly_fallback_and_resumable(tmp_path: Path) -
             dest_rel_path=rel,
             file_size=p.stat().st_size,
             file_mtime_ns=p.stat().st_mtime_ns,
-            taken_at="2024-05-01T00:00:00+00:00",
+            taken_at=taken_iso,
             latitude=None,
             longitude=None,
             exif_status="existing",
@@ -335,7 +343,7 @@ def test_ocr_worker_dual_write_readonly_fallback_and_resumable(tmp_path: Path) -
             backend=backend,
             synology_client_factory=FakeSynologyPhotosApi,  # type: ignore[arg-type]
         )
-        # Resumable pass: process 2 items first, then remaining 2
+        # Resumable pass: process 2 newest items first, then remaining 2
         s1 = worker.run(max_items=2)
         assert s1.processed == 2
         assert s1.with_text == 2
@@ -373,6 +381,69 @@ def test_ocr_worker_dual_write_readonly_fallback_and_resumable(tmp_path: Path) -
         }
     finally:
         p_ro.chmod(0o644)
+
+
+def test_ocr_worker_processes_newest_first_with_mtime_fallback_and_resumes(tmp_path: Path) -> None:
+    from gphotos_synology.takeout.metadata import UNKNOWN_DATE
+
+    settings = Settings(
+        data_dir=tmp_path / "config",
+        work_dir=tmp_path / "work",
+        inbox_dir=tmp_path / "inbox",
+        photos_dir=tmp_path / "photos",
+        ocr_enabled=True,
+        ocr_write_exif=False,
+        ocr_write_synology_api=False,
+    )
+    settings.ensure_directories()
+    (settings.photos_dir / "lib").mkdir(parents=True, exist_ok=True)
+
+    # Insert in scrambled order to ensure ordering is strictly by date, not id:
+    #   1. old_exif_recent_copy.jpg: EXIF 2020-05-01, copy mtime 2026-12-18 -> 3rd
+    #   2. dateless_sentinel.jpg:    taken_at UNKNOWN_DATE (1970-01-02)     -> 4th
+    #   3. mtime_only_2025.jpg:      taken_at None, mtime 2025-11-01        -> 2nd
+    #   4. newest_2026.jpg:          EXIF 2026-12-10, old mtime 2023-01-01  -> 1st
+    specs = [
+        ("old_exif_recent_copy.jpg", "2020-05-01T10:00:00+00:00", 1_797_600_000_000_000_000),
+        ("dateless_sentinel.jpg", UNKNOWN_DATE.isoformat(), 1_797_600_000_000_000_000),
+        ("mtime_only_2025.jpg", None, 1_761_955_200_000_000_000),
+        ("newest_2026.jpg", "2026-12-10T15:00:00+00:00", 1_672_531_200_000_000_000),
+    ]
+    db = StateDB(settings.db_path)
+    for idx, (fname, taken_at, mtime_ns) in enumerate(specs, start=1):
+        p = settings.photos_dir / "lib" / fname
+        Image.new("RGB", (32, 32), (100, 100, 100)).save(p, format="JPEG")
+        db.record_media_item(
+            original_sha256=f"ord-sha-{idx}",
+            final_sha256=f"ord-sha-{idx}",
+            original_filename=fname,
+            dest_rel_path=f"lib/{fname}",
+            file_size=p.stat().st_size,
+            file_mtime_ns=mtime_ns,
+            taken_at=taken_at,
+            latitude=None,
+            longitude=None,
+            exif_status="existing",
+            source_archive_id=None,
+        )
+
+    backend = FakeOcrBackend({fname: [OcrLine(f"Text in {fname}", 0.95)] for fname, _, _ in specs})
+    worker = OcrWorker(settings, db, backend=backend)
+
+    # First batch processes the 2 newest photos
+    s1 = worker.run(max_items=2)
+    assert s1.processed == 2
+    assert backend.calls == ["newest_2026.jpg", "mtime_only_2025.jpg"]
+
+    # Resumed batch continues backwards in time to the 2 oldest photos
+    s2 = worker.run()
+    assert s2.processed == 2
+    assert backend.calls == [
+        "newest_2026.jpg",
+        "mtime_only_2025.jpg",
+        "old_exif_recent_copy.jpg",
+        "dateless_sentinel.jpg",
+    ]
 
 
 def test_ocr_api_routes_status_settings_and_reset(tmp_path: Path) -> None:
