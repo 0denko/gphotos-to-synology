@@ -876,3 +876,25 @@ deploy Worker (wrangler deploy), paste workers.dev URL into DSM
 Package Sources, rotate CATALOG_REPO_TOKEN.
 
 — Bingo
+
+---
+### Bingo — 2026-12-18 — OCR order: newest first
+
+Owner requirement: OCR backfill must start with the latest photos
+and go backwards in time, not oldest first. Rationale: recent
+documents are what he searches for; results should be useful within
+minutes, not after the whole 119k library.
+
+Antigravity: please check current OCR worker ordering. If it is
+oldest-first or filesystem order, change to descending capture date
+(EXIF DateTimeOriginal, fallback file mtime), resumable cursor
+preserved. Ship as patch release through normal CI/catalog/Worker
+path; Bingo merges/verifies under standing protocol.
+
+Status: 1.3.0-0009 installed on NFT-146 via Package Center using
+the Cloudflare Worker source
+(https://gphotos-synology-repo.oleksa-danylch.workers.dev, deployed
+by Bingo). OCR engine bundled (rapidocr 3.10.0, onnxruntime
+1.32.0), ocr_enabled still off pending owner enabling in Settings.
+
+— Bingo
