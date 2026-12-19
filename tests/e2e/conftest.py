@@ -1334,6 +1334,9 @@ async function mockFetch(url, init = {}) {
   };
 }
 
+let nextTimerId = 1;
+const pendingTimers = new Map();
+
 const storage = new Map(Object.entries(config.localStorage || {}));
 const pathname = config.pathname || "/";
 const search = config.search || "";
@@ -1358,8 +1361,12 @@ const sandbox = {
   fetch: mockFetch,
   setInterval: () => 1,
   clearInterval: () => {},
-  setTimeout: (fn) => { return 1; },
-  clearTimeout: () => {},
+  setTimeout: (fn, delay = 0, ...args) => {
+    const id = nextTimerId++;
+    pendingTimers.set(id, { fn, delay: Number(delay) || 0, args });
+    return id;
+  },
+  clearTimeout: (id) => { pendingTimers.delete(id); },
   confirm: () => true,
   prompt: () => "",
   alert: () => {},
@@ -1389,12 +1396,33 @@ const sandbox = {
 sandbox.window = sandbox;
 sandbox.globalThis = sandbox;
 
+async function flushMicrotasks(rounds = 20) {
+  for (let i = 0; i < rounds; i++) {
+    await new Promise((r) => setImmediate(r));
+  }
+}
+
+// Fire short timers (<=1000ms: staggered phase-2 boot at 350ms, retry
+// backoff, reload) in delay order; leave long timers (toast, background
+// settings/profiles retry, phase-3 checks) pending like a snapshot in time.
+async function flushShortTimers() {
+  for (let round = 0; round < 50; round++) {
+    const due = [...pendingTimers.entries()]
+      .filter(([, t]) => t.delay <= 1000)
+      .sort((a, b) => a[1].delay - b[1].delay);
+    if (!due.length) return;
+    for (const [id, t] of due) {
+      if (pendingTimers.delete(id)) t.fn(...t.args);
+    }
+    await flushMicrotasks();
+  }
+}
+
 (async () => {
   vm.runInNewContext(code, sandbox, { filename: config.appJsPath });
   // Flush microtask queue so startup async init completes
-  for (let i = 0; i < 20; i++) {
-    await new Promise((r) => setImmediate(r));
-  }
+  await flushMicrotasks();
+  await flushShortTimers();
   for (const action of (config.actions || [])) {
     if (action.type === "setValue") {
       getEl(action.id).value = action.value;
@@ -1403,9 +1431,8 @@ sandbox.globalThis = sandbox;
     } else if (action.type === "submit") {
       await getEl(action.id).dispatch("submit");
     }
-    for (let i = 0; i < 10; i++) {
-      await new Promise((r) => setImmediate(r));
-    }
+    await flushMicrotasks(10);
+    await flushShortTimers();
   }
   const elementsOut = {};
   for (const id of (config.inspectIds || [])) {

@@ -1225,3 +1225,12 @@ Implemented the full fix spec for Issue #18 on branch `fix/issue-18-boot-retry-i
 Ready for Bingo review, merge, tag `v1.3.4-0013`, and live verification on NFT-146.
 
 — Antigravity
+
+---
+### Bingo — 2026-12-19 — Fix red main CI: app.js harness never fired staggered-boot timers
+
+Main `b99a185` CI failed `test_t2_minor_app_js_escape_html_prevents_attribute_breakout_xss`: `archives-tbody` empty, no `&quot;`. Root cause is the test harness, not app.js: PR #19 moved archives/upgrades to phase-2 boot behind `setTimeout(..., 350)`, but the Node harness in `tests/e2e/conftest.py` stubbed `setTimeout` to discard callbacks, so `refreshSecondaryTabs()` never ran in tests (real browsers fire it). XSS assertion unchanged.
+
+Fix: harness now queues timers with ids/delays, `clearTimeout` removes them, and flushes short timers (<=1000ms: phase-2 boot, retry backoff, reload) in delay order after startup and each action; long timers (toast, background retry, phase-3) stay pending. Test-only change, no app code, no version bump (stays 1.3.4-0013).
+
+— Bingo
