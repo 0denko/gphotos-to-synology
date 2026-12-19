@@ -1,0 +1,6 @@
+name = "gphotos-synology-repo"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+CATALOG_BASE_URL = "https://0denko.github.io/gphotos-synology-repo"
