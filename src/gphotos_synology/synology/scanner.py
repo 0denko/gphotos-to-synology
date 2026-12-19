@@ -191,6 +191,7 @@ class ExistingLibraryScanner:
 
         # 1. Discover media files while pruning Synology system directories in-place
         discovered: list[tuple[Path, str]] = []
+        last_discovery_log = time.monotonic()
         for root, dirs, files in os.walk(photos_dir):
             dirs[:] = [
                 d for d in dirs if d not in IGNORED_DIR_NAMES and not d.startswith(".")
@@ -202,12 +203,25 @@ class ExistingLibraryScanner:
                     continue
                 rel_posix = full_path.relative_to(photos_dir).as_posix()
                 discovered.append((full_path, rel_posix))
+                now_d = time.monotonic()
+                if len(discovered) % 5000 == 0 or (now_d - last_discovery_log) >= 30.0:
+                    logger.info(
+                        "NAS library discovery in progress: %d media files found under %s",
+                        len(discovered),
+                        photos_dir,
+                    )
+                    last_discovery_log = now_d
 
         total = len(discovered)
         present_paths: set[str] = set()
         if total == 0:
             result.pruned_missing = self.db.prune_missing_existing_nas_media(present_paths)
             return result
+
+        logger.info(
+            "NAS library discovery complete: %d media files found; starting incremental index",
+            total,
+        )
 
         max_workers = self._effective_max_workers()
         active_limit = max_workers
@@ -216,6 +230,7 @@ class ExistingLibraryScanner:
         # Prime baseline /proc/stat CPU counters before indexing begins
         self._prev_cpu_sample = _read_proc_stat_cpu()
         last_load_check = time.monotonic()
+        last_index_log = time.monotonic()
         completed = 0
 
         def _emit_telemetry(active: int, throttled: bool, reason: str) -> None:
@@ -223,8 +238,20 @@ class ExistingLibraryScanner:
                 on_telemetry(active, max_workers, throttled, reason)
 
         def _emit_progress() -> None:
+            nonlocal last_index_log
             if on_progress and (completed % 25 == 0 or completed == total):
                 on_progress(completed, total)
+            now_p = time.monotonic()
+            if completed == total or completed % 500 == 0 or (now_p - last_index_log) >= 60.0:
+                logger.info(
+                    "NAS library index progress: %d/%d (%d newly indexed, %d unchanged, %d errors)",
+                    completed,
+                    total,
+                    result.newly_indexed,
+                    result.unchanged_skipped,
+                    result.errors,
+                )
+                last_index_log = now_p
 
         def _commit_future(
             fut: concurrent.futures.Future[MediaFingerprint],
