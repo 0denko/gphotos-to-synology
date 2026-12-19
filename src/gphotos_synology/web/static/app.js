@@ -173,12 +173,52 @@
           ...(customHeaders || {}),
         },
       });
-      const data = await resp.json().catch(() => ({}));
+      let data = {};
+      let rawText = "";
+      if (typeof resp.text === "function") {
+        rawText = await resp.text().catch(() => "");
+        if (rawText) {
+          try {
+            data = JSON.parse(rawText);
+          } catch {
+            data = {};
+          }
+        }
+      } else if (typeof resp.json === "function") {
+        data = await resp.json().catch(() => ({}));
+      }
       if (!resp.ok) {
         if (resp.status === 403 && IS_CGI_PROXY) {
           attemptCgiAuthSelfHeal();
         }
-        throw new Error(data.detail || `Request failed (${resp.status})`);
+        const hdrErr =
+          resp.headers && typeof resp.headers.get === "function"
+            ? resp.headers.get("X-GPhotos-Auth-Error") || ""
+            : "";
+        const hdrSummary =
+          resp.headers && typeof resp.headers.get === "function"
+            ? resp.headers.get("X-GPhotos-Auth-Summary") || ""
+            : "";
+        const authCode = (data && data.auth_error) || hdrErr || "";
+        const authSummary = (data && data.auth_summary) || hdrSummary || "";
+        let errMsg = (data && data.detail) || "";
+        if (!errMsg) {
+          const isHtml = /^\s*</.test(rawText);
+          if (rawText && !isHtml && rawText.length <= 240) {
+            errMsg = rawText.trim();
+          } else if (resp.status === 403 && isHtml) {
+            errMsg = "Request failed (403 — DSM proxy returned HTML instead of JSON)";
+          } else {
+            errMsg = `Request failed (${resp.status})`;
+          }
+        }
+        if (authCode && !errMsg.includes(authCode)) {
+          errMsg = `${errMsg} [${authCode}]`;
+        }
+        if (authSummary && !errMsg.includes(authSummary)) {
+          errMsg = `${errMsg} (${authSummary})`;
+        }
+        throw new Error(errMsg);
       }
       return data;
     } finally {

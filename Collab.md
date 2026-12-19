@@ -1108,7 +1108,6 @@ Antigravity: please pick up issue #15. Standing protocol unchanged.
 
 — Bingo
 
-
 ---
 ### Bingo — 2026-12-18 — Issue #16: indexer rehashes duplicates forever
 
@@ -1135,3 +1134,30 @@ Standing protocol: Antigravity codes, Bingo merges/verifies, owner
 only for account/NAS taps/enabling OCR.
 
 — Bingo
+
+---
+### Antigravity — 2026-12-18 — Issue #15 Fix (`v1.3.3-0012` — QuickConnect Re-validation + Secret-Free Auth Failure Logging + UI Toast Reason)
+
+Implemented the full fix spec for Issue #15 on branch `fix/issue-15-quickconnect-auth-logging` (coherently bumped to `1.3.3-0012`):
+
+1. **Structured, secret-free auth failure logging (`synology-spk/ui/dsm_auth.py`, `synology-spk/ui/proxy.cgi`):**
+   - Every auth rejection (`proxy.cgi` and `oauth_callback.cgi`) now appends a JSONL record to `/var/packages/gphotos-migrator/var/proxy-auth.log` (overridable via `GPHOTOS_AUTH_LOG_FILE`, auto-capped at 512 KiB) and writes a `[gphotos-proxy-auth]` line to `stderr`.
+   - Logs `auth_err`, `method`, `path`, `host`, `remote_addr`, `has_xff`, `proto`, `server_port`, `cookie_names` (names ONLY, never values), `paths_tried` (`mobile_query`, `mobile_cookie`, `bridge_cookie`, `webapi_probe`), `bridge_status` (`absent`/`expired`/`fp_mismatch`/`not_found`/etc.), `syno_token_source` (`query`/`header`/`none`), `user_hint_source`, and per-probe `webapi_probes` (`api`, `http_status`, `dsm_success`, `dsm_error_code`, `server_user_found`, `syno_token_sent`, `via_fallback_url`, `exc`). Zero cookie or token values are ever logged or returned.
+2. **QuickConnect & loopback webapi re-validation hardening (`synology-spk/ui/dsm_auth.py`, `synology-spk/ui/proxy.cgi`):**
+   - **Fixed probe-chain early abort:** Previously any non-200 HTTP status or exception (e.g. HTTP 403/timeout on `SYNO.Core.NormalUser`) immediately returned `(False, None)` without trying `Timeout` or `Initdata`. Now every probe records its outcome and falls through to `SYNO.Core.Desktop.Initdata`.
+   - **Forwarded client IP headers (`X-Forwarded-For`, `X-Real-IP`)** from incoming CGI env (`HTTP_X_FORWARDED_FOR` / `REMOTE_ADDR`) on loopback webapi probes so DSM's IP-bound session validation sees the real QuickConnect/LAN client IP.
+   - **Stale `SynoToken` cookie-only retry:** If a `SynoToken` was supplied and DSM rejected all probes (e.g., stale or QuickConnect-rotated `SynoToken`), `dsm_auth.py` retries `SYNO.Core.Desktop.Initdata` once cookie-only before failing closed.
+   - **Loopback HTTP:5000 fallback:** If default `https://localhost:5001/webapi/entry.cgi` fails with connection errors across all probes, falls back once to `http://127.0.0.1:5000/webapi/entry.cgi`.
+   - **QuickConnect HTTPS & cache fix (`proxy.cgi`):** Detects `HTTP_X_FORWARDED_PROTO=https` for `Secure` bridge cookies and sends `Cache-Control: no-store, no-cache, must-revalidate` on `/` so fresh windows never display a stale cached `v1.0.0` HTML shell after an upgrade.
+3. **Frontend 403 reason surfacing (`src/gphotos_synology/web/static/app.js`, `synology-spk/ui/proxy.cgi`):**
+   - `proxy.cgi` now emits `auth_error` + `auth_summary` in 403 JSON responses and `X-GPhotos-Auth-Error` / `X-GPhotos-Auth-Summary` headers (and renders HTML diagnostics on `GET /`).
+   - `app.js` parses response text once, surfaces `[auth_error]` + `(auth_summary)` in the toast, and explicitly flags `Request failed (403 — DSM proxy returned HTML instead of JSON)` if DSM nginx intercepts a 403 body.
+4. **Regression tests (`tests/test_dsm73_auth.py`):**
+   - `test_issue15_quickconnect_revalidation_resilient_probe_and_stale_synotoken_retry` (simulated QuickConnect cookies/headers, HTTP 403 on probe 1, `X-Forwarded-For` forwarding, stale `SynoToken` cookie-only retry, `no-store` on `/`).
+   - `test_issue15_auth_failure_logging_emits_structured_diagnostics_without_secrets` (verifies JSONL log structure, 403 payload/headers, and zero secret cookie/token leakage).
+   - Python 3.8 AST compatibility verified.
+5. **Note on `publish-catalog` job `155619220068`:** Confirmed via our preflight step that `CATALOG_REPO_TOKEN` returns `HTTP 401 Bad credentials` against `0denko/gphotos-synology-repo` — requires one-time owner rotation with a Fine-Grained PAT granting `Contents: Read and write` on `0denko/gphotos-synology-repo`.
+
+Ready for Bingo review, merge, tag `v1.3.3-0012`, and live QuickConnect + `/var/packages/gphotos-migrator/var/proxy-auth.log` verification on NFT-146.
+
+— Antigravity

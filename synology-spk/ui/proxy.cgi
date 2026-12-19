@@ -84,7 +84,9 @@ def _extract_target_path_and_query():
     pairs = urllib.parse.parse_qsl(raw_qs, keep_blank_values=True)
     target_path = None
     desktop_dsm_user = ""
+    user_hint_source = "none"
     syno_token = ""
+    syno_token_source = "none"
     mobile_token = ""
     forwarded_pairs = []
     for k, v in pairs:
@@ -92,17 +94,27 @@ def _extract_target_path_and_query():
             target_path = v
         elif k == "dsm_user" and not desktop_dsm_user:
             desktop_dsm_user = v
+            if v.strip():
+                user_hint_source = "query"
         elif k in ("syno_token", "SynoToken") and not syno_token:
             syno_token = v
+            if v.strip():
+                syno_token_source = "query"
         elif k == "token" and not mobile_token:
             mobile_token = v
         else:
             forwarded_pairs.append((k, v))
 
     if not syno_token:
-        syno_token = os.environ.get("HTTP_X_SYNO_TOKEN", "").strip()
+        hdr_tok = os.environ.get("HTTP_X_SYNO_TOKEN", "").strip()
+        if hdr_tok:
+            syno_token = hdr_tok
+            syno_token_source = "header"
     if not desktop_dsm_user:
-        desktop_dsm_user = os.environ.get("HTTP_X_DSM_USER_HINT", "").strip()
+        hdr_user = os.environ.get("HTTP_X_DSM_USER_HINT", "").strip()
+        if hdr_user:
+            desktop_dsm_user = hdr_user
+            user_hint_source = "header"
 
     if not target_path:
         target_path = path_info if path_info else "/"
@@ -114,109 +126,132 @@ def _extract_target_path_and_query():
         target_path = "/" + target_path
 
     forwarded_qs = urllib.parse.urlencode(forwarded_pairs, doseq=True)
-    return target_path, forwarded_qs, desktop_dsm_user, syno_token, mobile_token
+    return (
+        target_path,
+        forwarded_qs,
+        desktop_dsm_user,
+        syno_token,
+        mobile_token,
+        syno_token_source,
+        user_hint_source,
+    )
+
+
+def _write_auth_403(method, target_path, auth_err, title, msg, auth_summary=""):
+    err_code = str(auth_err or "invalid_session")
+    headers_extra = [("X-GPhotos-Auth-Error", err_code)]
+    if auth_summary:
+        headers_extra.append(("X-GPhotos-Auth-Summary", auth_summary[:256]))
+    if method == "GET" and target_path == "/":
+        detail_html = msg
+        if auth_summary:
+            detail_html = "%s<br><small style=\"opacity:0.75\">[%s] %s</small>" % (
+                msg,
+                err_code,
+                auth_summary,
+            )
+        dsm_auth.write_response(
+            403,
+            [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store")]
+            + headers_extra,
+            render_auth_error_html(title, detail_html),
+        )
+        return
+    if target_path.startswith("/api/") or err_code != "invalid_session":
+        payload = {"detail": msg, "auth_error": err_code}
+        if auth_summary:
+            payload["auth_summary"] = auth_summary
+        dsm_auth.write_response(
+            403,
+            [("Content-Type", "application/json; charset=utf-8"), ("Cache-Control", "no-store")]
+            + headers_extra,
+            json.dumps(payload).encode("utf-8"),
+        )
+        return
+    plain = "%s [%s]" % (msg, err_code)
+    if auth_summary:
+        plain = "%s (%s)" % (plain, auth_summary)
+    dsm_auth.write_response(
+        403,
+        [("Content-Type", "text/plain; charset=utf-8"), ("Cache-Control", "no-store")]
+        + headers_extra,
+        plain.encode("utf-8"),
+    )
 
 
 def main():
-    target_path, forwarded_qs, desktop_dsm_user, syno_token, mobile_token = (
-        _extract_target_path_and_query()
-    )
+    (
+        target_path,
+        forwarded_qs,
+        desktop_dsm_user,
+        syno_token,
+        mobile_token,
+        syno_token_source,
+        user_hint_source,
+    ) = _extract_target_path_and_query()
     method = os.environ.get("REQUEST_METHOD", "GET").upper()
 
     proto = "https" if os.environ.get("HTTPS", "").lower() in ("on", "1", "true") else "http"
     if os.environ.get("SERVER_PORT") == "5001":
         proto = "https"
+    if os.environ.get("HTTP_X_FORWARDED_PROTO", "").lower() == "https":
+        proto = "https"
     is_https = proto == "https"
 
+    auth_diag = {}
     dsm_user, dsm_is_admin, set_cookie, auth_err = dsm_auth.authenticate_proxy_request(
-        desktop_dsm_user, is_https, syno_token=syno_token, mobile_token=mobile_token
+        desktop_dsm_user,
+        is_https,
+        syno_token=syno_token,
+        mobile_token=mobile_token,
+        syno_token_source=syno_token_source,
+        user_hint_source=user_hint_source,
+        target_path=target_path,
+        method=method,
+        diagnostics=auth_diag,
     )
     if not dsm_user:
+        auth_summary = dsm_auth.format_probe_summary(auth_diag)
         if auth_err == "invalid_mobile_token":
             msg = (
                 "This personal mobile access link is invalid or has been revoked. "
                 "Generate a new link from Settings & Connections inside DSM."
             )
-            if method == "GET" and target_path == "/":
-                dsm_auth.write_response(
-                    403,
-                    [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store")],
-                    render_auth_error_html("Mobile Access Link Revoked", msg),
-                )
-            else:
-                dsm_auth.write_response(
-                    403,
-                    [("Content-Type", "application/json; charset=utf-8")],
-                    json.dumps({"detail": msg}).encode("utf-8"),
-                )
+            _write_auth_403(
+                method, target_path, auth_err, "Mobile Access Link Revoked", msg, auth_summary
+            )
             return
         if auth_err == "missing_user":
             msg = (
                 "Could not determine your Synology DSM username from the desktop session. "
                 "Please close this window, refresh DSM, and open Google Photos Migrator from the DSM Main Menu."
             )
-            if method == "GET" and target_path == "/":
-                dsm_auth.write_response(
-                    403,
-                    [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store")],
-                    render_auth_error_html("DSM User Identity Missing", msg),
-                )
-            else:
-                dsm_auth.write_response(
-                    403,
-                    [("Content-Type", "application/json; charset=utf-8")],
-                    json.dumps({"detail": msg}).encode("utf-8"),
-                )
+            _write_auth_403(
+                method, target_path, auth_err, "DSM User Identity Missing", msg, auth_summary
+            )
             return
         if auth_err == "user_mismatch":
             msg = (
                 "The requested DSM username does not match your authenticated DSM session. "
                 "Please open Google Photos Migrator directly without overriding the user parameter."
             )
-            if method == "GET" and target_path == "/":
-                dsm_auth.write_response(
-                    403,
-                    [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store")],
-                    render_auth_error_html("DSM User Identity Mismatch", msg),
-                )
-            else:
-                dsm_auth.write_response(
-                    403,
-                    [("Content-Type", "application/json; charset=utf-8")],
-                    json.dumps({"detail": msg}).encode("utf-8"),
-                )
+            _write_auth_403(
+                method, target_path, auth_err, "DSM User Identity Mismatch", msg, auth_summary
+            )
             return
         if auth_err == "not_admin":
             msg = "Administrator privileges are required to open Google Photos Migrator."
-            if method == "GET" and target_path == "/":
-                dsm_auth.write_response(
-                    403,
-                    [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store")],
-                    render_auth_error_html("Administrator Access Required", msg),
-                )
-            else:
-                dsm_auth.write_response(
-                    403,
-                    [("Content-Type", "application/json; charset=utf-8")],
-                    json.dumps({"detail": msg}).encode("utf-8"),
-                )
+            _write_auth_403(
+                method, target_path, auth_err, "Administrator Access Required", msg, auth_summary
+            )
             return
         msg = (
             "DSM session expired or invalid. Click Reload in the window toolbar "
             "or sign in to Synology DSM again."
         )
-        if target_path.startswith("/api/"):
-            dsm_auth.write_response(
-                403,
-                [("Content-Type", "application/json; charset=utf-8")],
-                json.dumps({"detail": msg}).encode("utf-8"),
-            )
-        else:
-            dsm_auth.write_response(
-                403,
-                [("Content-Type", "text/plain; charset=utf-8")],
-                msg.encode("utf-8"),
-            )
+        _write_auth_403(
+            method, target_path, auth_err, "DSM Session Validation Failed", msg, auth_summary
+        )
         return
 
     upstream_url = dsm_auth.BACKEND_BASE + target_path
@@ -287,7 +322,8 @@ def main():
                 resp_headers = [
                     (k, v) for (k, v) in resp_headers if k.lower() != "cache-control"
                 ]
-                resp_headers.append(("Cache-Control", "no-cache"))
+                cc_val = "no-store, no-cache, must-revalidate" if target_path == "/" else "no-cache"
+                resp_headers.append(("Cache-Control", cc_val))
             if target_path == "/" and b"static/styles.css" in body:
                 body = body.replace(b'href="static/styles.css"', b'href="proxy.cgi?p=/static/styles.css"')
                 body = body.replace(b'src="static/app.js"', b'src="proxy.cgi?p=/static/app.js"')
