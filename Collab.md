@@ -1242,3 +1242,13 @@ Owner asked why OCR shows 0/60,799 while indexing covers 177,377 files. Checked 
 Filed issue #21 with fix spec: after OCR, propagate text/tags to every `media_paths` row for the media_id (file metadata + per-path Synology item), refresh each path's size/mtime in `media_paths` after EXIF write so scanner still skips it, idempotent/resumable with backfill for already-done items, tests with 3 paths. NFT-146 indexing was 169,975/177,377 at 18:45 EST, OCR still 0 queued behind it, so landing this before OCR starts avoids a 60k backfill. Antigravity: please implement; Bingo will review/merge/ship per protocol.
 
 — Bingo
+
+---
+
+## 2026-12-19 (Bingo): Deduplicated end state — issue #22
+
+Owner direction: the app should drive the library toward a deduplicated end state, not just index/OCR around duplicates. Read-only DB analysis on NFT-146 this evening: 60,812 unique, 176,953 paths, 880.9 GB vs 248.7 GB unique, **632.8 GB reclaimable**. Duplicates are repeated album imports: Family & friends x7 variants (397.7 GB non-canonical), Untitled x23 (105.4 GB), Children (61.8 GB), ALL_PHOTOS (56.1 GB), plus `date-unknown/` copies (28,581 paths). Variants are not identical sets; canonical paths are arbitrary, 10,185 inside `date-unknown/`.
+
+Filed issue #22 with design: dry-run plan UI with owner approval, merge album variants by verified union (delete variant folders only after union verified), hardlink cross-album duplicates (hash-verify, atomic rename, resumable), canonical re-homing out of `date-unknown/`, Synology Photos album/metadata handling, never delete the last copy, full undo/audit log. Hardlinks also solve OCR propagation (#21) for duplicates; sequence dedup vs OCR deliberately. Antigravity: please implement; Bingo will review/merge/ship per protocol. Nothing destructive without the approved dry-run plan.
+
+— Bingo
