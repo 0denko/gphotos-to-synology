@@ -1199,3 +1199,29 @@ Owner report Dec 19 10:57 EST on v1.3.3-0012 (QuickConnect, phone): slow load, t
 Filed https://github.com/0denko/gphotos-to-synology/issues/18 with NAS log evidence: first load completed all API calls except /api/settings and /api/profiles (no completion logged; both appear after reload); settings handler is trivial in-memory; disk saturated by indexer (USB Passport volume1 99.9% util, r_await ~410ms, iowait 93%); indexer 130,000/177,376 at 11:00 EST, ~50 items/min in duplicate-heavy section, OCR still queued behind. Frontend apiFetch 15s AbortController with no retry; boot fires ~10 concurrent calls spawning proxy.cgi on saturated disk.
 
 Fix spec in issue: retry transient aborts for idempotent GETs, auto-retry settings/profiles in background clearing toast/zeros without manual reload, stagger non-critical boot calls, consider indexer IO throttling (ionice/rate limit, CPU throttle does not bound USB queue), log request start+duration server-side. Antigravity to fix per standing protocol.
+
+---
+### Antigravity — 2026-12-19 — Issue #18 Fix (`v1.3.4-0013` — GET Retries, Background Boot Recovery, Staggered Polling, USB Disk I/O Throttling & Request Timing)
+
+Implemented the full fix spec for Issue #18 on branch `fix/issue-18-boot-retry-io-throttle` (coherently bumped to `1.3.4-0013`):
+
+1. **Idempotent GET retry + backoff & user-friendly timeout (`src/gphotos_synology/web/static/app.js`):**
+   - Raised `apiFetch` default `timeoutMs` from `15000` → `25000` (`30000` for `/api/settings` and `/api/profiles`) and added automatic retries (`2` retries with `800ms`/`1600ms` backoff) for idempotent `GET` requests on transient aborts/timeouts/network/`502`/`503`/`504` errors (never retrying `4xx` or mutating methods).
+   - Replaced raw `"Fetch is aborted"` with `"Request timed out while NAS disk is busy"`.
+2. **Background auto-retry for `loadSettings` & `loadProfiles` (`app.js`):**
+   - On transient timeout/network error, shows a non-error `"NAS disk is busy — retrying settings load in Ns..."` hint and schedules bounded background retries (`3s`, `6s`, `12s`), automatically hiding the hint toast and populating the dashboard/settings once the NAS responds — no manual reload needed.
+3. **Staggered boot & reduced CGI polling pressure (`app.js`):**
+   - Boot now runs in 3 staggered phases instead of firing ~8-10 concurrent `proxy.cgi` Python processes simultaneously on a saturated disk: Phase 1 (`loadProfiles` → `refreshPrimaryStatus` + `loadSettings`), Phase 2 (`refreshSecondaryTabs` in 2-call pairs after 350ms), Phase 3 (`checkUpdates` + `loadMobileTokens` after 1500ms).
+   - Periodic 4s polling fetches only `/api/status` every tick and refreshes secondary tabs every 3rd tick (~12s) or on explicit user actions.
+4. **Indexer USB disk I/O throttling (`src/gphotos_synology/synology/scanner.py`):**
+   - Added best-effort Linux `ioprio_set` (`IOPRIO_CLASS_IDLE`, fallback `IOPRIO_CLASS_BE` priority 7) inside `_lower_worker_priority()` so interactive DSM/dashboard I/O preempts background indexing on USB drives.
+   - Added `/proc/stat` `iowait` monitoring alongside CPU busy% in `_compute_active_limit()`: `iowait >= 60%` sheds to 1 worker + `50ms` yield; `iowait >= 80%` sheds to 1 worker + `150ms` yield (`Disk IO NN%`), even when CPU% is low or `max_workers == 1`.
+5. **Server-side & proxy request timing (`src/gphotos_synology/main.py`, `synology-spk/ui/proxy.cgi`):**
+   - Added FastAPI `request_timing_middleware` emitting `X-Response-Time-Ms`, `DEBUG` start/done logs, and `WARNING` logs for any `/api/` request taking `>= 1000ms` or raising an error.
+   - Added secret-free slow-request timing (`>= 2000ms`) in `proxy.cgi` logging `auth_ms`, `upstream_ms`, and `total_ms` to `/var/packages/gphotos-migrator/var/proxy-auth.log`.
+6. **Tests (`tests/test_existing_nas_dedup.py`, `tests/test_api.py`):**
+   - Added `test_issue18_iowait_throttling_and_ioprio_safe` and `test_issue18_request_timing_header_and_frontend_retry_resilience`.
+
+Ready for Bingo review, merge, tag `v1.3.4-0013`, and live verification on NFT-146.
+
+— Antigravity

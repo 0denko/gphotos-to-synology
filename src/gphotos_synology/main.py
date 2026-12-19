@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
+import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -23,6 +24,8 @@ from gphotos_synology.worker.pipeline import MigrationPipeline
 from gphotos_synology.worker.scheduler import BackgroundScheduler
 
 STATIC_DIR = Path(__file__).resolve().parent / "web" / "static"
+_req_logger = logging.getLogger("gphotos_synology.http")
+SLOW_REQUEST_WARN_MS = 1000.0
 
 
 @dataclass
@@ -87,6 +90,41 @@ def create_app(
         lifespan=lifespan,
     )
     fastapi_app.state.ctx = ctx
+
+    @fastapi_app.middleware("http")
+    async def request_timing_middleware(request: Request, call_next):
+        path = request.url.path
+        method = request.method
+        t0 = time.monotonic()
+        if path.startswith("/api/"):
+            _req_logger.debug("HTTP start %s %s", method, path)
+        try:
+            response = await call_next(request)
+        except Exception:
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+            _req_logger.warning("HTTP error %s %s after %.1fms", method, path, elapsed_ms)
+            raise
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        response.headers["X-Response-Time-Ms"] = f"{elapsed_ms:.1f}"
+        if path.startswith("/api/"):
+            if elapsed_ms >= SLOW_REQUEST_WARN_MS:
+                _req_logger.warning(
+                    "Slow HTTP %s %s -> %d in %.1fms",
+                    method,
+                    path,
+                    response.status_code,
+                    elapsed_ms,
+                )
+            else:
+                _req_logger.debug(
+                    "HTTP done %s %s -> %d in %.1fms",
+                    method,
+                    path,
+                    response.status_code,
+                    elapsed_ms,
+                )
+        return response
+
     fastapi_app.add_middleware(SecurityMiddleware)
     fastapi_app.include_router(create_api_router())
 

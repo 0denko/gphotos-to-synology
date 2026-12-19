@@ -13,6 +13,7 @@ using shared webapi session validation + session bridge (`dsm_auth.py`),
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dsm_auth  # noqa: E402
 
 MAX_REQUEST_BODY_BYTES = 1024 * 1024  # 1 MiB cap for JSON API payloads
+SLOW_PROXY_LOG_SECONDS = 2.0
 
 
 def render_backend_offline_html():
@@ -179,7 +181,35 @@ def _write_auth_403(method, target_path, auth_err, title, msg, auth_summary=""):
     )
 
 
+def _maybe_log_slow_proxy(method, target_path, status, auth_ms, upstream_ms, total_ms):
+    force_all = os.environ.get("GPHOTOS_LOG_ALL_PROXY_TIMING", "").strip() == "1"
+    if not force_all and total_ms < (SLOW_PROXY_LOG_SECONDS * 1000.0):
+        return
+    try:
+        record = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "event": "proxy_timing",
+            "method": str(method),
+            "path": str(target_path or "").split("?", 1)[0][:128],
+            "status": int(status),
+            "auth_ms": round(auth_ms, 1),
+            "upstream_ms": round(upstream_ms, 1),
+            "total_ms": round(total_ms, 1),
+        }
+        line = json.dumps(record, separators=(",", ":"))
+        log_path = dsm_auth.get_auth_log_file()
+        if log_path:
+            log_dir = os.path.dirname(log_path)
+            if log_dir:
+                os.makedirs(log_dir, exist_ok=True)
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+    except Exception:
+        pass
+
+
 def main():
+    t_start = time.monotonic()
     (
         target_path,
         forwarded_qs,
@@ -210,6 +240,7 @@ def main():
         method=method,
         diagnostics=auth_diag,
     )
+    t_auth_done = time.monotonic()
     if not dsm_user:
         auth_summary = dsm_auth.format_probe_summary(auth_diag)
         if auth_err == "invalid_mobile_token":
@@ -312,8 +343,11 @@ def main():
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     req = urllib.request.Request(upstream_url, data=req_body, headers=headers, method=method)
 
+    t_up_start = time.monotonic()
+    resp_status = 503
     try:
         with opener.open(req, timeout=60) as resp:
+            resp_status = resp.status
             resp_headers = list(resp.headers.items())
             if set_cookie:
                 resp_headers.append(("Set-Cookie", set_cookie))
@@ -329,6 +363,7 @@ def main():
                 body = body.replace(b'src="static/app.js"', b'src="proxy.cgi?p=/static/app.js"')
             dsm_auth.write_response(resp.status, resp_headers, body)
     except urllib.error.HTTPError as err:
+        resp_status = err.code
         resp_headers = list(err.headers.items()) if err.headers else [("Content-Type", "text/plain")]
         if set_cookie:
             resp_headers.append(("Set-Cookie", set_cookie))
@@ -336,16 +371,28 @@ def main():
         dsm_auth.write_response(err.code, resp_headers, body)
     except (urllib.error.URLError, OSError):
         if method == "GET" and target_path == "/":
+            resp_status = 200
             resp_headers = [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store")]
             if set_cookie:
                 resp_headers.append(("Set-Cookie", set_cookie))
             dsm_auth.write_response(200, resp_headers, render_backend_offline_html())
         else:
+            resp_status = 503
             dsm_auth.write_response(
                 503,
                 [("Content-Type", "application/json; charset=utf-8"), ("Cache-Control", "no-store")],
                 json.dumps({"detail": "Google Photos Migrator service is starting or unavailable"}).encode("utf-8"),
             )
+    finally:
+        t_end = time.monotonic()
+        _maybe_log_slow_proxy(
+            method,
+            target_path,
+            resp_status,
+            (t_auth_done - t_start) * 1000.0,
+            (t_end - t_up_start) * 1000.0,
+            (t_end - t_start) * 1000.0,
+        )
 
 
 if __name__ == "__main__":

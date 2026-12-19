@@ -509,4 +509,36 @@ def test_issue16_duplicate_nas_paths_skipped_on_second_pass_and_rehashed_on_chan
     assert db.get_stats()["existing_nas_indexed"] == 3
 
 
+def test_issue18_iowait_throttling_and_ioprio_safe(tmp_path: Path) -> None:
+    """Issue #18: heavy USB disk iowait throttles workers and adds yield sleep even when CPU is low."""
+    from gphotos_synology.synology.scanner import _lower_worker_io_priority
+
+    settings = Settings(
+        data_dir=tmp_path / "config",
+        work_dir=tmp_path / "work",
+        inbox_dir=tmp_path / "inbox",
+        photos_dir=tmp_path / "photos",
+    )
+    settings.ensure_directories()
+    db = StateDB(settings.db_path)
+    scanner = ExistingLibraryScanner(settings, db)
+
+    # Low CPU + low iowait -> full concurrency, no sleep
+    assert scanner._compute_active_limit(2, 2, cpu_pct=10.0, iowait_pct=20.0) == (2, 0.0, "")
+    # Low CPU (5%) + moderate-high USB iowait (65%) -> shed to 1 worker + 50ms yield
+    assert scanner._compute_active_limit(2, 2, cpu_pct=5.0, iowait_pct=65.0) == (
+        1,
+        0.05,
+        "Disk IO 65%",
+    )
+    # Low CPU (5%) + saturated USB iowait (93%) -> shed to 1 worker + 150ms yield (even with max_workers=1)
+    assert scanner._compute_active_limit(1, 1, cpu_pct=5.0, iowait_pct=93.0) == (
+        1,
+        0.15,
+        "Disk IO 93%",
+    )
+    # Best-effort ioprio_set never raises
+    assert isinstance(_lower_worker_io_priority(), bool)
+
+
 

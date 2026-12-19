@@ -25,13 +25,27 @@
   let isPaused = false;
   let toastTimer = null;
 
-  function showToast(message, isError = false) {
+  let toastIsRetryHint = false;
+
+  function showToast(message, isError = false, isRetryHint = false) {
     const el = $("toast");
     el.textContent = message;
     el.style.borderColor = isError ? "#ef4444" : "#3b82f6";
     el.classList.remove("hidden");
+    toastIsRetryHint = Boolean(isRetryHint);
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add("hidden"), 4500);
+    toastTimer = setTimeout(() => {
+      el.classList.add("hidden");
+      toastIsRetryHint = false;
+    }, isRetryHint ? 6000 : 4500);
+  }
+
+  function hideToastIfRetry() {
+    if (!toastIsRetryHint) return;
+    const el = $("toast");
+    if (el) el.classList.add("hidden");
+    clearTimeout(toastTimer);
+    toastIsRetryHint = false;
   }
 
   function formatBytes(bytes) {
@@ -143,8 +157,31 @@
     }
   }
 
+  function isTransientFetchError(err) {
+    if (!err) return false;
+    if (err.isTransient) return true;
+    const name = String(err.name || "");
+    const msg = String(err.message || "").toLowerCase();
+    return (
+      name === "AbortError" ||
+      name === "TimeoutError" ||
+      msg.includes("abort") ||
+      msg.includes("timed out") ||
+      msg.includes("failed to fetch") ||
+      msg.includes("networkerror") ||
+      msg.includes("load failed")
+    );
+  }
+
   async function apiFetch(url, options = {}) {
-    const { headers: customHeaders, timeoutMs = 15000, ...restOptions } = options;
+    const {
+      headers: customHeaders,
+      timeoutMs = 25000,
+      retries,
+      ...restOptions
+    } = options;
+    const method = String(restOptions.method || "GET").toUpperCase();
+    const maxRetries = typeof retries === "number" ? retries : method === "GET" ? 2 : 0;
     const synoToken = getDsmSynoToken();
     const dsmUserHint = getDsmUserHint();
     const baseHeaders = {
@@ -158,72 +195,100 @@
     if (dsmUserHint) {
       baseHeaders["X-DSM-User-Hint"] = dsmUserHint;
     }
-    let controller = null;
-    let timer = null;
-    if (typeof AbortController !== "undefined" && !restOptions.signal && timeoutMs > 0) {
-      controller = new AbortController();
-      timer = setTimeout(() => controller.abort(), timeoutMs);
-    }
-    try {
-      const resp = await fetch(urlFor(url), {
-        ...restOptions,
-        ...(controller ? { signal: controller.signal } : {}),
-        headers: {
-          ...baseHeaders,
-          ...(customHeaders || {}),
-        },
-      });
-      let data = {};
-      let rawText = "";
-      if (typeof resp.text === "function") {
-        rawText = await resp.text().catch(() => "");
-        if (rawText) {
-          try {
-            data = JSON.parse(rawText);
-          } catch {
-            data = {};
-          }
-        }
-      } else if (typeof resp.json === "function") {
-        data = await resp.json().catch(() => ({}));
+
+    let lastErr = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      let controller = null;
+      let timer = null;
+      if (typeof AbortController !== "undefined" && !restOptions.signal && timeoutMs > 0) {
+        controller = new AbortController();
+        timer = setTimeout(() => controller.abort(), timeoutMs);
       }
-      if (!resp.ok) {
-        if (resp.status === 403 && IS_CGI_PROXY) {
-          attemptCgiAuthSelfHeal();
-        }
-        const hdrErr =
-          resp.headers && typeof resp.headers.get === "function"
-            ? resp.headers.get("X-GPhotos-Auth-Error") || ""
-            : "";
-        const hdrSummary =
-          resp.headers && typeof resp.headers.get === "function"
-            ? resp.headers.get("X-GPhotos-Auth-Summary") || ""
-            : "";
-        const authCode = (data && data.auth_error) || hdrErr || "";
-        const authSummary = (data && data.auth_summary) || hdrSummary || "";
-        let errMsg = (data && data.detail) || "";
-        if (!errMsg) {
-          const isHtml = /^\s*</.test(rawText);
-          if (rawText && !isHtml && rawText.length <= 240) {
-            errMsg = rawText.trim();
-          } else if (resp.status === 403 && isHtml) {
-            errMsg = "Request failed (403 — DSM proxy returned HTML instead of JSON)";
-          } else {
-            errMsg = `Request failed (${resp.status})`;
+      try {
+        const resp = await fetch(urlFor(url), {
+          ...restOptions,
+          ...(controller ? { signal: controller.signal } : {}),
+          headers: {
+            ...baseHeaders,
+            ...(customHeaders || {}),
+          },
+        });
+        let data = {};
+        let rawText = "";
+        if (typeof resp.text === "function") {
+          rawText = await resp.text().catch(() => "");
+          if (rawText) {
+            try {
+              data = JSON.parse(rawText);
+            } catch {
+              data = {};
+            }
           }
+        } else if (typeof resp.json === "function") {
+          data = await resp.json().catch(() => ({}));
         }
-        if (authCode && !errMsg.includes(authCode)) {
-          errMsg = `${errMsg} [${authCode}]`;
+        if (!resp.ok) {
+          if (resp.status === 403 && IS_CGI_PROXY) {
+            attemptCgiAuthSelfHeal();
+          }
+          const hdrErr =
+            resp.headers && typeof resp.headers.get === "function"
+              ? resp.headers.get("X-GPhotos-Auth-Error") || ""
+              : "";
+          const hdrSummary =
+            resp.headers && typeof resp.headers.get === "function"
+              ? resp.headers.get("X-GPhotos-Auth-Summary") || ""
+              : "";
+          const authCode = (data && data.auth_error) || hdrErr || "";
+          const authSummary = (data && data.auth_summary) || hdrSummary || "";
+          let errMsg = (data && data.detail) || "";
+          if (!errMsg) {
+            const isHtml = /^\s*</.test(rawText);
+            if (rawText && !isHtml && rawText.length <= 240) {
+              errMsg = rawText.trim();
+            } else if (resp.status === 403 && isHtml) {
+              errMsg = "Request failed (403 — DSM proxy returned HTML instead of JSON)";
+            } else {
+              errMsg = `Request failed (${resp.status})`;
+            }
+          }
+          if (authCode && !errMsg.includes(authCode)) {
+            errMsg = `${errMsg} [${authCode}]`;
+          }
+          if (authSummary && !errMsg.includes(authSummary)) {
+            errMsg = `${errMsg} (${authSummary})`;
+          }
+          const httpErr = new Error(errMsg);
+          httpErr.status = resp.status;
+          if (resp.status === 502 || resp.status === 503 || resp.status === 504) {
+            httpErr.isTransient = true;
+          }
+          throw httpErr;
         }
-        if (authSummary && !errMsg.includes(authSummary)) {
-          errMsg = `${errMsg} (${authSummary})`;
+        return data;
+      } catch (err) {
+        let wrapped = err;
+        if (
+          err &&
+          (err.name === "AbortError" ||
+            String(err.message || "").toLowerCase().includes("abort"))
+        ) {
+          wrapped = new Error("Request timed out while NAS disk is busy");
+          wrapped.name = "TimeoutError";
+          wrapped.isTransient = true;
         }
-        throw new Error(errMsg);
+        lastErr = wrapped;
+        const canRetry =
+          attempt < maxRetries && !restOptions.signal && isTransientFetchError(wrapped);
+        if (!canRetry) {
+          throw wrapped;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
+      } finally {
+        if (timer !== null) clearTimeout(timer);
       }
-      return data;
-    } finally {
-      if (timer !== null) clearTimeout(timer);
     }
+    throw lastErr || new Error("Request failed");
   }
 
   // Tab switching
@@ -551,23 +616,49 @@
   }
 
   let refreshInFlight = false;
+  let refreshTickCount = 0;
 
-  async function refreshDashboard() {
+  async function refreshPrimaryStatus() {
+    const d = await apiFetch("/api/status", { timeoutMs: 25000 });
+    renderStatus(d);
+    return d;
+  }
+
+  async function refreshSecondaryTabs() {
+    const batch1 = [
+      apiFetch("/api/archives?limit=25").then((d) => renderArchives(d.archives || [])),
+      apiFetch("/api/upgrades?limit=50").then((d) => renderUpgrades(d.upgrades || [])),
+    ];
+    for (const res of await Promise.allSettled(batch1)) {
+      if (res.status === "rejected") {
+        console.error("Dashboard endpoint refresh error:", res.reason);
+      }
+    }
+    const batch2 = [
+      apiFetch("/api/albums").then((d) => renderAlbums(d.albums || [])),
+      apiFetch("/api/logs?limit=60").then((d) => renderLogs(d.logs || [])),
+    ];
+    for (const res of await Promise.allSettled(batch2)) {
+      if (res.status === "rejected") {
+        console.error("Dashboard endpoint refresh error:", res.reason);
+      }
+    }
+  }
+
+  async function refreshDashboard(forceAll = false) {
     if (refreshInFlight) return;
     refreshInFlight = true;
     try {
-      const tasks = [
-        apiFetch("/api/status").then((d) => renderStatus(d)),
-        apiFetch("/api/archives?limit=25").then((d) => renderArchives(d.archives || [])),
-        apiFetch("/api/albums").then((d) => renderAlbums(d.albums || [])),
-        apiFetch("/api/logs?limit=60").then((d) => renderLogs(d.logs || [])),
-        apiFetch("/api/upgrades?limit=50").then((d) => renderUpgrades(d.upgrades || [])),
-      ];
-      const results = await Promise.allSettled(tasks);
-      for (const res of results) {
-        if (res.status === "rejected") {
-          console.error("Dashboard endpoint refresh error:", res.reason);
-        }
+      refreshTickCount += 1;
+      try {
+        await refreshPrimaryStatus();
+      } catch (err) {
+        console.error("Dashboard status refresh error:", err);
+      }
+      // On saturated NAS disks, avoid spawning 5 concurrent proxy.cgi processes every 4s:
+      // refresh secondary tabs on explicit actions (forceAll) or every 3rd poll (~12s).
+      if (forceAll || refreshTickCount % 3 === 1) {
+        await refreshSecondaryTabs();
       }
     } finally {
       refreshInFlight = false;
@@ -605,13 +696,20 @@
     warnEl.classList.toggle("hidden", !isPrivateIpUrl(effective));
   }
 
-  async function loadSettings() {
+  let settingsRetryTimer = null;
+
+  async function loadSettings(bgRetryAttempt = 0) {
     const defaultRedirectUri = IS_CGI_PROXY
       ? `${window.location.origin}${window.location.pathname.replace(/[^/]+$/, "oauth_callback.cgi")}`
       : `${window.location.origin}${urlFor("api/oauth/google/callback")}`;
     $("computed-redirect-uri").textContent = defaultRedirectUri;
     try {
-      const { settings } = await apiFetch("/api/settings");
+      const { settings } = await apiFetch("/api/settings", { timeoutMs: 30000, retries: 2 });
+      if (settingsRetryTimer !== null) {
+        clearTimeout(settingsRetryTimer);
+        settingsRetryTimer = null;
+      }
+      hideToastIfRetry();
       const form = $("settings-form");
       for (const [key, val] of Object.entries(settings)) {
         const el = form.elements.namedItem(key);
@@ -629,7 +727,21 @@
         redirectInput.addEventListener("input", () => updateRedirectUriWarning(defaultRedirectUri));
       }
     } catch (err) {
-      showToast(`Could not load settings: ${err.message}`, true);
+      if (isTransientFetchError(err) && bgRetryAttempt < 3) {
+        const delayMs = 3000 * Math.pow(2, bgRetryAttempt);
+        showToast(
+          `NAS disk is busy — retrying settings load in ${Math.round(delayMs / 1000)}s...`,
+          false,
+          true
+        );
+        if (settingsRetryTimer !== null) clearTimeout(settingsRetryTimer);
+        settingsRetryTimer = setTimeout(() => {
+          settingsRetryTimer = null;
+          loadSettings(bgRetryAttempt + 1);
+        }, delayMs);
+      } else {
+        showToast(`Could not load settings: ${err.message}`, true);
+      }
     }
   }
 
@@ -1005,9 +1117,15 @@
       .join("");
   }
 
-  async function loadProfiles(selectOnInit = false) {
+  let profilesRetryTimer = null;
+
+  async function loadProfiles(selectOnInit = false, bgRetryAttempt = 0) {
     try {
-      const data = await apiFetch("/api/profiles");
+      const data = await apiFetch("/api/profiles", { timeoutMs: 30000, retries: 2 });
+      if (profilesRetryTimer !== null) {
+        clearTimeout(profilesRetryTimer);
+        profilesRetryTimer = null;
+      }
       profilesCache = data.profiles || [];
 
       if (data.current_dsm_user) {
@@ -1037,6 +1155,14 @@
       renderProfilesModal(data);
     } catch (err) {
       console.error("Failed loading profiles:", err);
+      if (isTransientFetchError(err) && bgRetryAttempt < 3) {
+        const delayMs = 3000 * Math.pow(2, bgRetryAttempt);
+        if (profilesRetryTimer !== null) clearTimeout(profilesRetryTimer);
+        profilesRetryTimer = setTimeout(() => {
+          profilesRetryTimer = null;
+          loadProfiles(selectOnInit, bgRetryAttempt + 1);
+        }, delayMs);
+      }
     }
   }
 
@@ -1235,9 +1361,18 @@
   }
 
   (async () => {
+    // Phase 1: critical first paint (profiles -> status + settings only, avoiding CGI stampede)
     await loadProfiles(true);
-    await Promise.allSettled([loadSettings(), refreshDashboard(), checkUpdates(false), loadMobileTokens()]);
-    setInterval(refreshDashboard, 4000);
+    await Promise.allSettled([refreshPrimaryStatus(), loadSettings()]);
+    // Phase 2: staggered secondary tabs (archives/upgrades, then albums/logs)
+    setTimeout(() => {
+      refreshSecondaryTabs();
+    }, 350);
+    // Phase 3: low-priority background checks
+    setTimeout(() => {
+      Promise.allSettled([checkUpdates(false), loadMobileTokens()]);
+    }, 1500);
+    setInterval(() => refreshDashboard(false), 4000);
     setInterval(() => checkUpdates(false), 30 * 60 * 1000);
   })();
 })();
