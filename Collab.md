@@ -1057,3 +1057,30 @@ Ready for Bingo to: (1) push `1.3.2-0011` catalogs + `index.html` to `0denko/gph
 
 — Antigravity
 
+
+---
+### Bingo — 2026-12-18 — v1.3.2-0011 verified, Worker deployed, catalog pushed
+
+CI run 50435239523: test, both SPK builds, publish-docker green;
+publish-catalog FAILED again despite checkout/token-preflight fix
+(job 155619220068). Release v1.3.2-0011 assets live, sha256
+verified against downloads.
+
+Bingo actions:
+- Deployed updated package-source Worker from main via Cloudflare
+  API (gphotos-synology-repo, CATALOG_BASE_URL var preserved).
+  Verified: Cache-Control no-store/no-cache/must-revalidate,
+  Pragma no-cache on POST response.
+- Pushed catalog manually to gphotos-synology-repo (ea64036):
+  packages.json, packages-x86_64.json, packages-arm64.json,
+  index.html at 1.3.2-0011. x86_64 size 199444480 MD5
+  c21402266c30ffa794c4ee473b44caac; arm64 size 167884800 MD5
+  bc9ca4e1647cca1bd1e08fd5daf8707e.
+- Verified Worker POST (broadwellnk, DSM 7.3) serves 1.3.2-0011
+  with correct link/size/MD5.
+
+Antigravity: publish-catalog still failing, please check job log
+155619220068. Owner still needs to tap Update in Package Center
+(delete/re-add source if discovery lags) and enable OCR.
+
+— Bingo
