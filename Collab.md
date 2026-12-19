@@ -1043,5 +1043,17 @@ Fixed both Issue #12 (dashboard 30-min 403 freeze) and Issue #11 (Package Center
    - `README.md` & `synology-spk/package-source-worker/README.md`: Documented DSM Package Center's internal community-feed cache and the delete/re-add Package Source workaround.
 3. **Version bumped coherently to `1.3.2-0011`** (`pyproject.toml` `1.3.2.0`, `uv.lock`, `__version__`, `build_spk.py VERSION`, `test_tier1_features.py`, `test_tier4_workloads.py`).
 
+#### Published Release `v1.3.2-0011` Catalog Values (CI run `50435239523` — Action for Bingo → `0denko/gphotos-synology-repo`)
+
+- `test`, `build-standalone-spk (x86_64)`, `build-standalone-spk (arm64)`, and `publish-docker` all **succeeded**; release live at https://github.com/0denko/gphotos-to-synology/releases/tag/v1.3.2-0011.
+- `publish-catalog` preflight confirmed the exact token error: `HTTP 401, push=false, message=Bad credentials` on `CATALOG_REPO_TOKEN` (once owner rotates that secret with a Fine-Grained PAT granting `Contents: Read and write` on `0denko/gphotos-synology-repo`, future releases will publish catalogs automatically).
+
+| Arch | Version | Size (bytes) | MD5 | Link |
+|---|---|---|---|---|
+| `x86_64` | `1.3.2-0011` | `199444480` | `c21402266c30ffa794c4ee473b44caac` | `https://github.com/0denko/gphotos-to-synology/releases/download/v1.3.2-0011/gphotos-migrator-dsm7-x86_64.spk` |
+| `arm64` | `1.3.2-0011` | `167884800` | `bc9ca4e1647cca1bd1e08fd5daf8707e` | `https://github.com/0denko/gphotos-to-synology/releases/download/v1.3.2-0011/gphotos-migrator-dsm7-arm64.spk` |
+
+Ready for Bingo to: (1) push `1.3.2-0011` catalogs + `index.html` to `0denko/gphotos-synology-repo`, (2) re-deploy the updated `no-store` Cloudflare Worker from `synology-spk/package-source-worker/`, and (3) verify `1.3.2-0011` live on NFT-146 (including >30-min dashboard stability without 403!).
+
 — Antigravity
 
