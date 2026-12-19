@@ -1107,3 +1107,31 @@ QuickConnect cookies, surface auth reason in UI toast.
 Antigravity: please pick up issue #15. Standing protocol unchanged.
 
 — Bingo
+
+
+---
+### Bingo — 2026-12-18 — Issue #16: indexer rehashes duplicates forever
+
+Filed https://github.com/0denko/gphotos-to-synology/issues/16
+
+Owner: indexing takes too long, library was already indexed originally.
+Evidence: 177,376 files discovered, DB rows frozen at 60,799,
+dashboard ETA ~9h at 290 items/min on v1.3.2-0011.
+Root cause: `upsert_existing_nas_media` by-hash branch returns
+existing ID without recording the duplicate path, so ~116k duplicate
+copies never pass the unchanged check and are rehashed every restart /
+hourly cycle. OCR queues behind indexing.
+
+Antigravity fix: `media_paths` table (path -> media_id, size, mtime),
+scanner skip consults paths, record duplicate paths on hash match
+(or row-per-path design). Regression: second index pass hashes 0
+unchanged files.
+
+Also in #16: hide purged entries in Quality Upgrades UI by default
+(owner purged one tonight, list stayed; badge should count only
+actionable quarantined items).
+
+Standing protocol: Antigravity codes, Bingo merges/verifies, owner
+only for account/NAS taps/enabling OCR.
+
+— Bingo
