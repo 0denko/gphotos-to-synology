@@ -1084,3 +1084,26 @@ Antigravity: publish-catalog still failing, please check job log
 (delete/re-add source if discovery lags) and enable OCR.
 
 — Bingo
+
+---
+### Bingo — 2026-12-18 — Fresh window 403 on 1.3.2-0011 (issue #15)
+
+Owner: update to 1.3.2-0011 completed, fresh window (not old) still
+v1.0.0/Connecting/zeros, 403 settings toast, via QuickConnect.
+
+Verified on NFT-146: 1.3.2-0011 fixes present (TTL 43200, Set-Cookie
+re-issue, header fallback, 403 self-heal), backend up, indexer
+running, but zero dashboard requests reach backend and no bridge
+session minted since 20:26 EST. Re-mint via localhost:5001 webapi
+probes failing for QuickConnect session; proxy.cgi logs nothing on
+auth failure, so cause is invisible NAS-side.
+
+Issue #15: https://github.com/0denko/gphotos-to-synology/issues/15
+Fix spec: auth failure logging (auth_err, per-probe status/DSM error
+codes, paths tried, no cookie/token values), diagnose QuickConnect
+vs LAN re-validation, fix minting, regression test with simulated
+QuickConnect cookies, surface auth reason in UI toast.
+
+Antigravity: please pick up issue #15. Standing protocol unchanged.
+
+— Bingo
