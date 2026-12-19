@@ -614,8 +614,8 @@ def test_t3_p8_spk_deterministic_double_build_lifecycle_and_updater_checksum(tmp
             return httpx.Response(
                 200,
                 json={
-                    "tag_name": "v1.3.0",
-                    "html_url": "https://example.invalid/v1.3.0",
+                    "tag_name": "v1.4.0",
+                    "html_url": "https://example.invalid/v1.4.0",
                     "assets": [
                         {
                             "name": "gphotos-migrator-dsm7-x86_64.spk",
@@ -632,7 +632,7 @@ def test_t3_p8_spk_deterministic_double_build_lifecycle_and_updater_checksum(tmp
             return httpx.Response(200, text=f"{digest1}  gphotos-migrator-dsm7-x86_64.spk\n")
         return httpx.Response(
             200,
-            json={"sha": "9999999999999999999999999999999999999999", "commit": {"message": "v1.3.0", "committer": {"date": "2026-07-01T00:00:00Z"}}},
+            json={"sha": "9999999999999999999999999999999999999999", "commit": {"message": "v1.4.0", "committer": {"date": "2026-07-01T00:00:00Z"}}},
         )
 
     with make_github_mock_client(_gh_handler) as client:
