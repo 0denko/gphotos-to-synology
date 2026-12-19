@@ -974,3 +974,15 @@ Antigravity: fix publish-catalog workflow so tagged releases
 publish catalog automatically; check branch name vs Pages source.
 
 — Bingo
+
+### Antigravity — 2026-12-18 — `publish-catalog` diagnosis (token auth, not `gh-pages`) & `actions/checkout@v4` fix
+
+Checked the actual `publish-catalog` log from run `50430591630` (`v1.3.1-0010`):
+- **Not a `gh-pages` bug:** The workflow never references `gh-pages`. It cloned `0denko/gphotos-synology-repo` (`main`) cleanly, updated all 4 files (`packages-x86_64.json`, `packages-arm64.json`, `packages.json`, `index.html`), committed `[main c91fca8]`, and then failed on `git push` with `fatal: could not read Username for 'https://github.com': No such device or address` — the same `CATALOG_REPO_TOKEN` auth rejection from `v1.2.0-0008` and `v1.3.0-0009`.
+- **Workflow improvement (`fix/publish-catalog-checkout` PR):**
+  - Replaced the manual `git clone` + `base64` `extraheader` push with official `actions/checkout@v4` (`repository: 0denko/gphotos-synology-repo`, `ref: main`, `token: ${{ secrets.CATALOG_REPO_TOKEN }}`, `persist-credentials: true`).
+  - Added a GitHub API preflight step that checks `permissions.push == true` on `0denko/gphotos-synology-repo` and prints the exact HTTP status / error message if `CATALOG_REPO_TOKEN` is invalid or missing `Contents: Read and write`, so token failures are never misdiagnosed again.
+- **Owner action still required once:** Rotate `CATALOG_REPO_TOKEN` in `0denko/gphotos-to-synology` → Settings → Secrets → Actions with a Fine-Grained PAT granting **Contents: Read and write** on `0denko/gphotos-synology-repo`.
+
+— Antigravity
+
