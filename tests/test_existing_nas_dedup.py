@@ -7,6 +7,7 @@ import json
 import zipfile
 from pathlib import Path
 
+import pytest
 from PIL import Image, ImageDraw
 
 from gphotos_synology.config import ConfigManager, Settings
@@ -410,6 +411,102 @@ def test_missing_photos_dir_is_normal_state_not_permission_error(tmp_path: Path)
             assert settings.is_photos_dir_writable() is False
         finally:
             os.chmod(missing_photos, 0o755)
+
+
+def test_issue16_duplicate_nas_paths_skipped_on_second_pass_and_rehashed_on_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #16: duplicate copies on NAS are recorded in media_paths so pass 2 hashes 0 unchanged files."""
+    import gphotos_synology.synology.scanner as scanner_mod
+
+    photos_dir = tmp_path / "photos"
+    (photos_dir / "orig").mkdir(parents=True)
+    (photos_dir / "dup1").mkdir(parents=True)
+    (photos_dir / "dup2").mkdir(parents=True)
+    (photos_dir / "dup3").mkdir(parents=True)
+
+    img1_bytes = _image_bytes(_make_sample_image(seed=1), fmt="JPEG")
+    img2_bytes = _image_bytes(_make_sample_image(seed=2), fmt="JPEG")
+    orig1 = photos_dir / "orig" / "img1.jpg"
+    orig2 = photos_dir / "orig" / "img2.jpg"
+    dup1 = photos_dir / "dup1" / "copy1.jpg"
+    dup2 = photos_dir / "dup2" / "copy2.jpg"
+    dup3 = photos_dir / "dup3" / "copy3.jpg"
+
+    orig1.write_bytes(img1_bytes)
+    orig2.write_bytes(img2_bytes)
+    dup1.write_bytes(img1_bytes)
+    dup2.write_bytes(img1_bytes)
+    dup3.write_bytes(img1_bytes)
+
+    settings = Settings(
+        data_dir=tmp_path / "config",
+        work_dir=tmp_path / "work",
+        inbox_dir=tmp_path / "inbox",
+        photos_dir=photos_dir,
+        index_workers=2,
+    )
+    settings.ensure_directories()
+    db = StateDB(settings.db_path)
+
+    hash_calls: list[str] = []
+    real_worker = scanner_mod._compute_fingerprint_worker
+
+    def _counting_worker(path: Path, compute_visual: bool):
+        hash_calls.append(path.name)
+        return real_worker(path, compute_visual)
+
+    monkeypatch.setattr(scanner_mod, "_compute_fingerprint_worker", _counting_worker)
+
+    # Pass 1: indexes all 5 files (2 unique media_items + 5 media_paths)
+    res1 = ExistingLibraryScanner(settings, db).scan()
+    assert res1.scanned == 5
+    assert res1.newly_indexed == 5
+    assert res1.unchanged_skipped == 0
+    assert len(hash_calls) == 5
+    assert db.get_stats()["existing_nas_indexed"] == 2
+
+    # Pass 2: converged library -> MUST hash 0 unchanged files (including all 3 duplicate copies!)
+    hash_calls.clear()
+    detail_events: list[tuple[int, int, int, int]] = []
+    res2 = ExistingLibraryScanner(settings, db).scan(
+        on_detail=lambda done, total, hashed, skipped: detail_events.append(
+            (done, total, hashed, skipped)
+        )
+    )
+    assert res2.scanned == 5
+    assert res2.newly_indexed == 0
+    assert res2.unchanged_skipped == 5
+    assert hash_calls == []
+    assert detail_events[-1] == (5, 5, 0, 5)
+
+    # Pass 3: modify one duplicate copy (size/mtime/content changes) -> rehashed exactly once
+    hash_calls.clear()
+    dup2.write_bytes(_image_bytes(_make_sample_image(seed=3, size=(200, 150)), fmt="JPEG"))
+    res3 = ExistingLibraryScanner(settings, db).scan()
+    assert res3.scanned == 5
+    assert res3.newly_indexed == 1
+    assert res3.unchanged_skipped == 4
+    assert hash_calls == ["copy2.jpg"]
+    assert db.get_stats()["existing_nas_indexed"] == 3
+
+    # Pass 4: back to 0 hashes
+    hash_calls.clear()
+    res4 = ExistingLibraryScanner(settings, db).scan()
+    assert res4.newly_indexed == 0
+    assert res4.unchanged_skipped == 5
+    assert hash_calls == []
+
+    # Pass 5: delete canonical orig1 while dup1/dup3 still exist -> media row promoted, 0 pruned, 0 hashes
+    hash_calls.clear()
+    orig1.unlink()
+    res5 = ExistingLibraryScanner(settings, db).scan()
+    assert res5.scanned == 4
+    assert res5.newly_indexed == 0
+    assert res5.unchanged_skipped == 4
+    assert res5.pruned_missing == 0
+    assert hash_calls == []
+    assert db.get_stats()["existing_nas_indexed"] == 3
 
 
 

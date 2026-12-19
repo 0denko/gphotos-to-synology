@@ -207,12 +207,18 @@
                 quarantined here for side-by-side review, restore, or purge.
               </p>
             </div>
-            <button id="btn-purge-all" class="btn btn-danger" type="button">
-              Purge All Quarantined
-            </button>
+            <div class="inline-actions" style="margin-top:0;align-items:center;gap:12px;">
+              <label class="checkbox-label" style="font-size:0.85rem;white-space:nowrap;margin:0;cursor:pointer;">
+                <input type="checkbox" id="chk-show-resolved-upgrades" />
+                Show history (<span id="upgrades-resolved-count">0</span>)
+              </label>
+              <button id="btn-purge-all" class="btn btn-danger" type="button">
+                Purge All Quarantined
+              </button>
+            </div>
           </div>
           <div id="upgrades-list" class="upgrades-list">
-            <div class="muted center">No visual quality upgrades recorded yet.</div>
+            <div class="muted center">No quarantined quality upgrades awaiting review.</div>
           </div>
         </div>
       </section>

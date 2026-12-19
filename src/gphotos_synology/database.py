@@ -125,6 +125,16 @@ CREATE TABLE IF NOT EXISTS media_dhash_buckets (
 
 CREATE INDEX IF NOT EXISTS idx_dhash_buckets_media_id ON media_dhash_buckets(media_id);
 
+CREATE TABLE IF NOT EXISTS media_paths (
+    dest_rel_path TEXT PRIMARY KEY,
+    media_id INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+    file_size INTEGER NOT NULL DEFAULT 0,
+    file_mtime_ns INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_paths_media_id ON media_paths(media_id);
+
 CREATE TABLE IF NOT EXISTS quality_upgrades (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     media_id INTEGER REFERENCES media_items(id) ON DELETE SET NULL,
@@ -284,6 +294,20 @@ class StateDB:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_media_ocr_status ON media_items(ocr_status)")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_dhash_buckets_media_id ON media_dhash_buckets(media_id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_media_paths_media_id ON media_paths(media_id)"
+            )
+            # Idempotently backfill media_paths from existing media_items rows
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO media_paths (
+                    dest_rel_path, media_id, file_size, file_mtime_ns, created_at
+                )
+                SELECT dest_rel_path, id, file_size, file_mtime_ns, created_at
+                FROM media_items
+                WHERE dest_rel_path IS NOT NULL AND dest_rel_path != ''
+                """
             )
 
             # Normalize any uppercase dhash values before backfilling buckets
@@ -696,9 +720,36 @@ class StateDB:
 
         return None, None
 
+    @staticmethod
+    def _upsert_media_path(
+        conn: sqlite3.Connection,
+        *,
+        dest_rel_path: str,
+        media_id: int,
+        file_size: int,
+        file_mtime_ns: int,
+        created_at: str,
+    ) -> None:
+        if not dest_rel_path:
+            return
+        conn.execute(
+            """
+            INSERT INTO media_paths (
+                dest_rel_path, media_id, file_size, file_mtime_ns, created_at
+            )
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(dest_rel_path) DO UPDATE SET
+                media_id = excluded.media_id,
+                file_size = excluded.file_size,
+                file_mtime_ns = excluded.file_mtime_ns
+            """,
+            (dest_rel_path, media_id, file_size, file_mtime_ns, created_at),
+        )
+
     def get_indexed_files_by_rel_path(self) -> dict[str, dict[str, Any]]:
-        """Return lightweight metadata of all indexed files keyed by dest_rel_path."""
+        """Return lightweight metadata of all indexed files (including duplicate paths) keyed by dest_rel_path."""
         with self.transaction() as conn:
+            result: dict[str, dict[str, Any]] = {}
             rows = conn.execute(
                 """
                 SELECT id, dest_rel_path, file_size, file_mtime_ns,
@@ -706,7 +757,6 @@ class StateDB:
                 FROM media_items
                 """
             ).fetchall()
-            result: dict[str, dict[str, Any]] = {}
             for r in rows:
                 has_visual = (
                     bool(r["pixel_sha256"])
@@ -716,6 +766,32 @@ class StateDB:
                 visual_status = str(r["visual_status"] or "")
                 result[str(r["dest_rel_path"])] = {
                     "id": int(r["id"]),
+                    "file_size": int(r["file_size"]),
+                    "file_mtime_ns": int(r["file_mtime_ns"]),
+                    "has_visual": has_visual,
+                    "visual_status": visual_status,
+                    "visual_done": has_visual or visual_status in ("ok", "undecodable"),
+                    "origin": str(r["origin"]),
+                }
+
+            # Include all recorded duplicate/alias paths from media_paths (with each path's own size/mtime_ns)
+            path_rows = conn.execute(
+                """
+                SELECT p.dest_rel_path, p.media_id, p.file_size, p.file_mtime_ns,
+                       m.pixel_sha256, m.dhash, m.width, m.visual_status, m.origin
+                FROM media_paths p
+                JOIN media_items m ON m.id = p.media_id
+                """
+            ).fetchall()
+            for r in path_rows:
+                has_visual = (
+                    bool(r["pixel_sha256"])
+                    and len(str(r["dhash"] or "")) == 32
+                    and int(r["width"] or 0) > 0
+                )
+                visual_status = str(r["visual_status"] or "")
+                result[str(r["dest_rel_path"])] = {
+                    "id": int(r["media_id"]),
                     "file_size": int(r["file_size"]),
                     "file_mtime_ns": int(r["file_mtime_ns"]),
                     "has_visual": has_visual,
@@ -747,9 +823,38 @@ class StateDB:
         dhash_norm = _normalize_dhash(dhash)
         with self.transaction() as conn:
             by_path = conn.execute(
-                "SELECT id FROM media_items WHERE dest_rel_path = ?",
+                "SELECT id, final_sha256 FROM media_items WHERE dest_rel_path = ?",
                 (dest_rel_path,),
             ).fetchone()
+            if by_path:
+                media_id = int(by_path["id"])
+                old_sha = str(by_path["final_sha256"] or "")
+                if old_sha and old_sha != sha256:
+                    sibling = conn.execute(
+                        """
+                        SELECT dest_rel_path, file_size, file_mtime_ns
+                        FROM media_paths
+                        WHERE media_id = ? AND dest_rel_path != ?
+                        ORDER BY dest_rel_path ASC
+                        LIMIT 1
+                        """,
+                        (media_id, dest_rel_path),
+                    ).fetchone()
+                    if sibling is not None:
+                        conn.execute(
+                            """
+                            UPDATE media_items
+                            SET dest_rel_path = ?, file_size = ?, file_mtime_ns = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                str(sibling["dest_rel_path"]),
+                                int(sibling["file_size"]),
+                                int(sibling["file_mtime_ns"]),
+                                media_id,
+                            ),
+                        )
+                        by_path = None
             if by_path:
                 media_id = int(by_path["id"])
                 conn.execute(
@@ -796,6 +901,14 @@ class StateDB:
                 )
                 if dhash_norm != "":
                     self._sync_dhash_buckets(conn, media_id, dhash_norm)
+                self._upsert_media_path(
+                    conn,
+                    dest_rel_path=dest_rel_path,
+                    media_id=media_id,
+                    file_size=file_size,
+                    file_mtime_ns=file_mtime_ns,
+                    created_at=now,
+                )
                 return media_id
 
             by_hash = conn.execute(
@@ -808,7 +921,17 @@ class StateDB:
                 (sha256, sha256, sha256),
             ).fetchone()
             if by_hash:
-                return int(by_hash["id"])
+                media_id = int(by_hash["id"])
+                # Record duplicate path in media_paths so future scans skip it without rehashing
+                self._upsert_media_path(
+                    conn,
+                    dest_rel_path=dest_rel_path,
+                    media_id=media_id,
+                    file_size=file_size,
+                    file_mtime_ns=file_mtime_ns,
+                    created_at=now,
+                )
+                return media_id
 
             cursor = conn.execute(
                 """
@@ -840,19 +963,80 @@ class StateDB:
             )
             media_id = int(cursor.lastrowid)
             self._sync_dhash_buckets(conn, media_id, dhash_norm)
+            self._upsert_media_path(
+                conn,
+                dest_rel_path=dest_rel_path,
+                media_id=media_id,
+                file_size=file_size,
+                file_mtime_ns=file_mtime_ns,
+                created_at=now,
+            )
             return media_id
 
     def prune_missing_existing_nas_media(self, present_rel_paths: set[str]) -> int:
-        """Delete stale existing_nas index rows for files that were removed from the NAS."""
+        """Delete stale existing_nas index rows and missing media_paths entries removed from the NAS."""
         with self.transaction() as conn:
+            # 1. Remove any media_paths entries whose files no longer exist on disk
+            path_rows = conn.execute(
+                """
+                SELECT p.dest_rel_path, p.media_id, m.origin, m.dest_rel_path AS canonical_path
+                FROM media_paths p
+                JOIN media_items m ON m.id = p.media_id
+                """
+            ).fetchall()
+            stale_paths = [
+                str(r["dest_rel_path"])
+                for r in path_rows
+                if str(r["dest_rel_path"]) not in present_rel_paths
+                and (
+                    str(r["origin"]) == "existing_nas"
+                    or str(r["dest_rel_path"]) != str(r["canonical_path"])
+                )
+            ]
+            for start in range(0, len(stale_paths), 500):
+                chunk = stale_paths[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                conn.execute(
+                    f"DELETE FROM media_paths WHERE dest_rel_path IN ({placeholders})", chunk
+                )
+
+            # 2. For existing_nas media_items whose canonical path is gone:
+            #    promote a surviving duplicate path if one still exists, otherwise delete the media row.
             rows = conn.execute(
                 "SELECT id, dest_rel_path FROM media_items WHERE origin = 'existing_nas'"
             ).fetchall()
-            missing_ids = [
-                int(r["id"]) for r in rows if str(r["dest_rel_path"]) not in present_rel_paths
-            ]
-            if not missing_ids:
-                return 0
+            missing_ids: list[int] = []
+            for r in rows:
+                if str(r["dest_rel_path"]) in present_rel_paths:
+                    continue
+                mid = int(r["id"])
+                survivor = conn.execute(
+                    """
+                    SELECT dest_rel_path, file_size, file_mtime_ns
+                    FROM media_paths
+                    WHERE media_id = ?
+                    ORDER BY dest_rel_path ASC
+                    LIMIT 1
+                    """,
+                    (mid,),
+                ).fetchone()
+                if survivor is not None:
+                    conn.execute(
+                        """
+                        UPDATE media_items
+                        SET dest_rel_path = ?, file_size = ?, file_mtime_ns = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            str(survivor["dest_rel_path"]),
+                            int(survivor["file_size"]),
+                            int(survivor["file_mtime_ns"]),
+                            mid,
+                        ),
+                    )
+                else:
+                    missing_ids.append(mid)
+
             for start in range(0, len(missing_ids), 500):
                 chunk = missing_ids[start : start + 500]
                 placeholders = ",".join("?" for _ in chunk)
@@ -919,6 +1103,14 @@ class StateDB:
             )
             media_id = int(cursor.lastrowid)
             self._sync_dhash_buckets(conn, media_id, dhash_norm)
+            self._upsert_media_path(
+                conn,
+                dest_rel_path=dest_rel_path,
+                media_id=media_id,
+                file_size=file_size,
+                file_mtime_ns=file_mtime_ns,
+                created_at=now,
+            )
             return media_id
 
     def upgrade_media_item(

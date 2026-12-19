@@ -310,10 +310,13 @@ class MigrationPipeline:
         )
         scanner = ExistingLibraryScanner(settings, self.db)
         scan_res = scanner.scan(
-            on_progress=lambda done, total: self._set_progress(
+            on_detail=lambda done, total, hashed, skipped: self._set_progress(
                 processed_files=done,
                 total_files=total,
-                current_step=f"Indexing existing NAS photos ({done}/{total})",
+                current_step=(
+                    f"Indexing existing NAS photos ({done:,}/{total:,} — "
+                    f"{hashed:,} hashed, {skipped:,} unchanged)"
+                ),
             ),
             on_telemetry=lambda active, configured, throttled, reason: self._set_progress(
                 active_index_workers=active,

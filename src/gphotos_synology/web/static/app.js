@@ -173,12 +173,52 @@
           ...(customHeaders || {}),
         },
       });
-      const data = await resp.json().catch(() => ({}));
+      let data = {};
+      let rawText = "";
+      if (typeof resp.text === "function") {
+        rawText = await resp.text().catch(() => "");
+        if (rawText) {
+          try {
+            data = JSON.parse(rawText);
+          } catch {
+            data = {};
+          }
+        }
+      } else if (typeof resp.json === "function") {
+        data = await resp.json().catch(() => ({}));
+      }
       if (!resp.ok) {
         if (resp.status === 403 && IS_CGI_PROXY) {
           attemptCgiAuthSelfHeal();
         }
-        throw new Error(data.detail || `Request failed (${resp.status})`);
+        const hdrErr =
+          resp.headers && typeof resp.headers.get === "function"
+            ? resp.headers.get("X-GPhotos-Auth-Error") || ""
+            : "";
+        const hdrSummary =
+          resp.headers && typeof resp.headers.get === "function"
+            ? resp.headers.get("X-GPhotos-Auth-Summary") || ""
+            : "";
+        const authCode = (data && data.auth_error) || hdrErr || "";
+        const authSummary = (data && data.auth_summary) || hdrSummary || "";
+        let errMsg = (data && data.detail) || "";
+        if (!errMsg) {
+          const isHtml = /^\s*</.test(rawText);
+          if (rawText && !isHtml && rawText.length <= 240) {
+            errMsg = rawText.trim();
+          } else if (resp.status === 403 && isHtml) {
+            errMsg = "Request failed (403 — DSM proxy returned HTML instead of JSON)";
+          } else {
+            errMsg = `Request failed (${resp.status})`;
+          }
+        }
+        if (authCode && !errMsg.includes(authCode)) {
+          errMsg = `${errMsg} [${authCode}]`;
+        }
+        if (authSummary && !errMsg.includes(authSummary)) {
+          errMsg = `${errMsg} (${authSummary})`;
+        }
+        throw new Error(errMsg);
       }
       return data;
     } finally {
@@ -374,13 +414,29 @@
     }
   }
 
+  let showResolvedUpgrades = false;
+  let lastUpgradesCache = [];
+
   function renderUpgrades(upgrades) {
+    lastUpgradesCache = Array.isArray(upgrades) ? upgrades : [];
     const container = $("upgrades-list");
-    if (!upgrades.length) {
-      container.innerHTML = '<div class="muted center">No visual quality upgrades recorded yet.</div>';
+    const actionable = lastUpgradesCache.filter((u) => u.status === "quarantined");
+    const resolvedCount = lastUpgradesCache.length - actionable.length;
+    const countEl = $("upgrades-resolved-count");
+    if (countEl) countEl.textContent = String(resolvedCount);
+    const purgeAllBtn = $("btn-purge-all");
+    if (purgeAllBtn) purgeAllBtn.disabled = actionable.length === 0;
+
+    const visible = showResolvedUpgrades ? lastUpgradesCache : actionable;
+    if (!visible.length) {
+      const histNote =
+        resolvedCount > 0 && !showResolvedUpgrades
+          ? ` (${resolvedCount} resolved in history — enable "Show history" above to view.)`
+          : "";
+      container.innerHTML = `<div class="muted center">No quarantined quality upgrades awaiting review.${histNote}</div>`;
       return;
     }
-    container.innerHTML = upgrades
+    container.innerHTML = visible
       .map((u) => {
         const statusCls =
           u.status === "quarantined" ? "pill-warn" : u.status === "restored" ? "pill-muted" : "pill-ok";
@@ -771,6 +827,14 @@
       showToast(err.message, true);
     }
   });
+
+  const chkShowResolvedUpgrades = $("chk-show-resolved-upgrades");
+  if (chkShowResolvedUpgrades) {
+    chkShowResolvedUpgrades.addEventListener("change", () => {
+      showResolvedUpgrades = Boolean(chkShowResolvedUpgrades.checked);
+      renderUpgrades(lastUpgradesCache);
+    });
+  }
 
   let currentBuildSha = "";
   let latestAvailableVersion = "";

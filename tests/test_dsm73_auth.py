@@ -60,12 +60,16 @@ class _MockDSMWebAPI:
                 syno_token_qs = (qs.get("SynoToken") or [""])[0]
                 syno_token_hdr = self.headers.get("X-SYNO-TOKEN", "")
                 cookie = self.headers.get("Cookie", "")
+                xff = self.headers.get("X-Forwarded-For", "")
+                x_real_ip = self.headers.get("X-Real-IP", "")
                 parent.calls.append(
                     {
                         "api": api,
                         "cookie": cookie,
                         "syno_token_qs": syno_token_qs,
                         "syno_token_hdr": syno_token_hdr,
+                        "x_forwarded_for": xff,
+                        "x_real_ip": x_real_ip,
                     }
                 )
 
@@ -80,7 +84,43 @@ class _MockDSMWebAPI:
                     self.wfile.write(body)
                     return
 
-                if parent.mode == "normal_user" and api == "SYNO.Core.NormalUser":
+                if parent.mode == "quickconnect_http403_probe1":
+                    if api == "SYNO.Core.NormalUser":
+                        body = json.dumps({"success": False, "error": {"code": 105}}).encode("utf-8")
+                        self.send_response(403)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    if api == "SYNO.Core.Desktop.Initdata" and xff:
+                        payload = {
+                            "success": True,
+                            "data": {
+                                "Session": {
+                                    "SynoToken": "qc-live-token",
+                                    "user": parent.session_user,
+                                    "is_admin": True,
+                                }
+                            },
+                        }
+                    else:
+                        payload = {"success": False, "error": {"code": 119}}
+                elif parent.mode == "quickconnect_stale_synotoken":
+                    if api == "SYNO.Core.Desktop.Initdata" and not syno_token_qs and not syno_token_hdr:
+                        payload = {
+                            "success": True,
+                            "data": {
+                                "Session": {
+                                    "SynoToken": "qc-refreshed-token",
+                                    "user": parent.session_user,
+                                    "is_admin": True,
+                                }
+                            },
+                        }
+                    else:
+                        payload = {"success": False, "error": {"code": 119}}
+                elif parent.mode == "normal_user" and api == "SYNO.Core.NormalUser":
                     payload = {"success": True, "data": {"username": "oleksandr"}}
                 elif parent.mode == "timeout_only" and api == "SYNO.Core.Desktop.Timeout":
                     payload = {"success": True, "data": {"timeout": 15}}
@@ -1055,6 +1095,207 @@ def test_dsm73_sliding_bridge_reissues_set_cookie_and_header_synotoken_reauth(
         set_cookie2 = hdrs2.get("set-cookie", "")
         assert bridge_pair in set_cookie2
         assert "Max-Age=60" in set_cookie2
+
+
+def test_issue15_quickconnect_revalidation_resilient_probe_and_stale_synotoken_retry(
+    tmp_path: Path,
+) -> None:
+    """Issue #15: QuickConnect sessions survive HTTP 403 on early probe, forward XFF, and retry stale SynoToken."""
+    bridge_dir = tmp_path / "sessions"
+    auth_log = tmp_path / "proxy-auth.log"
+    secret = "test-issue15-qc-secret"
+    settings = Settings(
+        data_dir=tmp_path / "config",
+        work_dir=tmp_path / "work",
+        inbox_dir=tmp_path / "inbox",
+        photos_dir=tmp_path / "photos",
+        proxy_secret=secret,
+        min_free_disk_gb=0.1,
+    )
+    app = create_app(base_settings=settings, start_worker=False)
+    qc_cookie = "_SSID=qc-ssid-15; id=qc-id-15; smid=qc-smid-15; stay_login=1"
+    qc_env = {
+        "HTTP_HOST": "nft-146.us2.quickconnect.to",
+        "HTTP_X_FORWARDED_FOR": "203.0.113.42",
+        "HTTP_X_FORWARDED_PROTO": "https",
+        "REMOTE_ADDR": "127.0.0.1",
+        "HTTPS": "",
+        "SERVER_PORT": "5000",
+        "GPHOTOS_AUTH_LOG_FILE": str(auth_log),
+    }
+
+    with _LiveBackend(app) as backend:
+        # Case A: Probe 1 (NormalUser) returns HTTP 403, Timeout returns 119, Initdata succeeds with XFF
+        with _MockDSMWebAPI(
+            mode="quickconnect_http403_probe1",
+            valid_cookies={"id=qc-id-15"},
+            session_user="odanylch",
+        ) as webapi:
+            st_root, hdrs_root, _ = _exec_cgi(
+                PROXY_CGI,
+                backend_url=backend.url,
+                dsm_webapi_url=webapi.url,
+                bridge_dir=bridge_dir,
+                proxy_secret=secret,
+                query_string="dsm_user=odanylch&syno_token=qc-live-token",
+                cookie=qc_cookie,
+                admin_users="odanylch,admin",
+                extra_env=qc_env,
+            )
+            assert st_root == 200
+            assert "no-store" in hdrs_root.get("cache-control", "")
+            sc = hdrs_root.get("set-cookie", "")
+            assert "gphotos_dsm_bridge=" in sc
+            assert "Secure" in sc  # detected via HTTP_X_FORWARDED_PROTO=https
+            assert any(
+                c["api"] == "SYNO.Core.Desktop.Initdata" and c["x_forwarded_for"] == "203.0.113.42"
+                for c in webapi.calls
+            )
+            bridge_pair = sc.split(";", 1)[0]
+
+            # Subsequent API poll with minted bridge cookie reaches backend without re-probing webapi
+            calls_before = len(webapi.calls)
+            st_api, _, body_api = _exec_cgi(
+                PROXY_CGI,
+                backend_url=backend.url,
+                dsm_webapi_url=webapi.url,
+                bridge_dir=bridge_dir,
+                proxy_secret=secret,
+                query_string="p=/api/settings",
+                cookie=f"{qc_cookie}; {bridge_pair}",
+                admin_users="odanylch,admin",
+                extra_env=qc_env,
+            )
+            assert st_api == 200
+            assert "settings" in json.loads(body_api.decode("utf-8"))
+            assert len(webapi.calls) == calls_before
+
+        # Case B: Stale SynoToken causes all probes to return 119 -> cookie-only Initdata retry succeeds
+        bridge_dir_b = tmp_path / "sessions_b"
+        with _MockDSMWebAPI(
+            mode="quickconnect_stale_synotoken",
+            valid_cookies={"id=qc-id-15"},
+            session_user="odanylch",
+        ) as webapi_b:
+            st_b, hdrs_b, _ = _exec_cgi(
+                PROXY_CGI,
+                backend_url=backend.url,
+                dsm_webapi_url=webapi_b.url,
+                bridge_dir=bridge_dir_b,
+                proxy_secret=secret,
+                query_string="p=/api/status",
+                cookie=qc_cookie,
+                admin_users="odanylch,admin",
+                extra_env={
+                    **qc_env,
+                    "HTTP_X_SYNO_TOKEN": "stale-qc-token",
+                    "HTTP_X_DSM_USER_HINT": "odanylch",
+                },
+            )
+            assert st_b == 200
+            assert "gphotos_dsm_bridge=" in hdrs_b.get("set-cookie", "")
+            # Confirm Initdata was tried with stale token AND retried without token
+            init_calls = [c for c in webapi_b.calls if c["api"] == "SYNO.Core.Desktop.Initdata"]
+            assert len(init_calls) == 2
+            assert init_calls[0]["syno_token_hdr"] == "stale-qc-token"
+            assert init_calls[1]["syno_token_hdr"] == ""
+            assert init_calls[1]["syno_token_qs"] == ""
+
+
+def test_issue15_auth_failure_logging_emits_structured_diagnostics_without_secrets(
+    tmp_path: Path,
+) -> None:
+    """Issue #15: auth failures emit structured JSONL diagnostics + 403 reason without leaking secrets."""
+    bridge_dir = tmp_path / "sessions"
+    auth_log = tmp_path / "proxy-auth.log"
+    secret = "test-issue15-log-secret"
+    settings = Settings(
+        data_dir=tmp_path / "config",
+        work_dir=tmp_path / "work",
+        inbox_dir=tmp_path / "inbox",
+        photos_dir=tmp_path / "photos",
+        proxy_secret=secret,
+        min_free_disk_gb=0.1,
+    )
+    app = create_app(base_settings=settings, start_worker=False)
+    secret_ssid = "SUPER_SECRET_SSID_VALUE_999"
+    secret_id = "SUPER_SECRET_ID_VALUE_888"
+    secret_synotok = "SUPER_SECRET_SYNOTOKEN_777"
+    secret_mobile = "SUPER_SECRET_MOBILE_TOKEN_6666666666666666"
+
+    with (
+        _LiveBackend(app) as backend,
+        _MockDSMWebAPI(
+            mode="quickconnect_http403_probe1",
+            valid_cookies={"id=some-other-valid-id"},  # force failure for our cookies
+            session_user="odanylch",
+        ) as webapi,
+    ):
+        st1, hdrs1, body1 = _exec_cgi(
+            PROXY_CGI,
+            backend_url=backend.url,
+            dsm_webapi_url=webapi.url,
+            bridge_dir=bridge_dir,
+            proxy_secret=secret,
+            query_string="p=/api/settings",
+            cookie=f"_SSID={secret_ssid}; id={secret_id}",
+            admin_users="odanylch,admin",
+            extra_env={
+                "HTTP_HOST": "nft-146.us2.quickconnect.to",
+                "HTTP_X_FORWARDED_FOR": "198.51.100.7",
+                "HTTP_X_SYNO_TOKEN": secret_synotok,
+                "HTTP_X_DSM_USER_HINT": "odanylch",
+                "GPHOTOS_AUTH_LOG_FILE": str(auth_log),
+            },
+        )
+        assert st1 == 403
+        assert hdrs1.get("x-gphotos-auth-error") == "invalid_session"
+        assert "probes:" in hdrs1.get("x-gphotos-auth-summary", "")
+        payload1 = json.loads(body1.decode("utf-8"))
+        assert payload1["auth_error"] == "invalid_session"
+        assert "119" in payload1["auth_summary"]
+
+        # Also test invalid mobile token failure
+        st2, hdrs2, body2 = _exec_cgi(
+            PROXY_CGI,
+            backend_url=backend.url,
+            dsm_webapi_url=webapi.url,
+            bridge_dir=bridge_dir,
+            proxy_secret=secret,
+            query_string=f"p=/api/status&token={secret_mobile}",
+            cookie="",
+            admin_users="odanylch,admin",
+            extra_env={"GPHOTOS_AUTH_LOG_FILE": str(auth_log)},
+        )
+        assert st2 == 403
+        assert hdrs2.get("x-gphotos-auth-error") == "invalid_mobile_token"
+
+    assert auth_log.is_file()
+    raw_log = auth_log.read_text(encoding="utf-8")
+    lines = [json.loads(line) for line in raw_log.splitlines() if line.strip()]
+    assert len(lines) == 2
+
+    rec1 = lines[0]
+    assert rec1["auth_err"] == "invalid_session"
+    assert rec1["path"] == "/api/settings"
+    assert rec1["host"] == "nft-146.us2.quickconnect.to"
+    assert rec1["has_xff"] is True
+    assert rec1["cookie_names"] == ["_SSID", "id"]
+    assert rec1["syno_token_source"] == "header"
+    assert rec1["user_hint_source"] == "header"
+    assert "bridge_cookie" in rec1["paths_tried"]
+    assert "webapi_probe" in rec1["paths_tried"]
+    assert len(rec1["webapi_probes"]) >= 3
+    assert all(p["dsm_error_code"] == 119 for p in rec1["webapi_probes"])
+
+    rec2 = lines[1]
+    assert rec2["auth_err"] == "invalid_mobile_token"
+    assert "mobile_query" in rec2["paths_tried"]
+
+    # CRITICAL: No secret cookie or token values may appear in logs or 403 payloads/headers
+    all_output = raw_log + body1.decode("utf-8") + body2.decode("utf-8") + json.dumps(hdrs1) + json.dumps(hdrs2)
+    for forbidden in (secret_ssid, secret_id, secret_synotok, secret_mobile):
+        assert forbidden not in all_output
 
 
 
