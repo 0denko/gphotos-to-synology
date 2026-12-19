@@ -88,9 +88,65 @@
     return "";
   }
 
+  function getDsmUserHint() {
+    if (!IS_CGI_PROXY) return "";
+    try {
+      const sess =
+        (window.parent && window.parent.SYNO && window.parent.SYNO.SDS && window.parent.SYNO.SDS.Session) ||
+        (window.SYNO && window.SYNO.SDS && window.SYNO.SDS.Session) ||
+        null;
+      const fromSess = sess && (sess.user || sess.account || sess.username);
+      if (typeof fromSess === "string" && fromSess.trim()) {
+        return fromSess.trim();
+      }
+    } catch {
+      // Ignore cross-origin parent access errors
+    }
+    try {
+      const qs = new URLSearchParams(window.location.search || "");
+      const fromUrl = qs.get("dsm_user") || "";
+      if (fromUrl.trim()) return fromUrl.trim();
+    } catch {
+      // Ignore malformed query strings
+    }
+    return "";
+  }
+
+  let authSelfHealTriggered = false;
+  function attemptCgiAuthSelfHeal() {
+    if (!IS_CGI_PROXY || authSelfHealTriggered) return;
+    try {
+      const storageKey = "gphotos_403_heal_ts";
+      const now = Date.now();
+      const last =
+        typeof sessionStorage !== "undefined" ? Number(sessionStorage.getItem(storageKey) || 0) : 0;
+      if (last && now - last < 30000) return;
+      if (typeof sessionStorage !== "undefined") {
+        sessionStorage.setItem(storageKey, String(now));
+      }
+      authSelfHealTriggered = true;
+      const params = [];
+      const user = getDsmUserHint();
+      if (user) params.push(`dsm_user=${encodeURIComponent(user)}`);
+      const tok = getDsmSynoToken();
+      if (tok) params.push(`syno_token=${encodeURIComponent(tok)}`);
+      const target = params.length
+        ? `${window.location.pathname}?${params.join("&")}`
+        : window.location.pathname;
+      if (window.location && typeof window.location.replace === "function") {
+        window.location.replace(target);
+      } else if (window.location && typeof window.location.reload === "function") {
+        window.location.reload();
+      }
+    } catch {
+      // Ignore in non-browser test environments
+    }
+  }
+
   async function apiFetch(url, options = {}) {
     const { headers: customHeaders, timeoutMs = 15000, ...restOptions } = options;
     const synoToken = getDsmSynoToken();
+    const dsmUserHint = getDsmUserHint();
     const baseHeaders = {
       "Content-Type": "application/json",
       "X-Profile-Id": activeProfileId,
@@ -98,6 +154,9 @@
     };
     if (synoToken) {
       baseHeaders["X-SYNO-TOKEN"] = synoToken;
+    }
+    if (dsmUserHint) {
+      baseHeaders["X-DSM-User-Hint"] = dsmUserHint;
     }
     let controller = null;
     let timer = null;
@@ -116,6 +175,9 @@
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
+        if (resp.status === 403 && IS_CGI_PROXY) {
+          attemptCgiAuthSelfHeal();
+        }
         throw new Error(data.detail || `Request failed (${resp.status})`);
       }
       return data;
@@ -1110,7 +1172,7 @@
 
   (async () => {
     await loadProfiles(true);
-    await Promise.all([loadSettings(), refreshDashboard(), checkUpdates(false), loadMobileTokens()]);
+    await Promise.allSettled([loadSettings(), refreshDashboard(), checkUpdates(false), loadMobileTokens()]);
     setInterval(refreshDashboard, 4000);
     setInterval(() => checkUpdates(false), 30 * 60 * 1000);
   })();

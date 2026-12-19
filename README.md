@@ -121,6 +121,15 @@ Direct folder import is always active and reliable. If you also want your Google
 
 ---
 
+## Synology Package Center Updates & Feed Caching
+
+When installed via the dynamic Cloudflare Worker package source (`synology-spk/package-source-worker/`), Package Center automatically checks for new releases. However, **DSM Package Center caches community package feeds internally** and may continue displaying the previous version for several hours even after clicking **Refresh** or running `synopkg chkupgradepkg`.
+
+- **Force immediate discovery:** Open **Package Center → Settings → Package Sources**, **Delete** the `GPhotos Migrator` source, click **OK**, then **Add** the same Worker URL again.
+- You can also download the latest `.spk` directly from [GitHub Releases](https://github.com/0denko/gphotos-to-synology/releases/latest) and use **Package Center → Manual Install**.
+
+---
+
 ## Local Development & Running Tests
 
 ```bash

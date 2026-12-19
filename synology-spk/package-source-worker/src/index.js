@@ -16,7 +16,7 @@
  */
 
 const DEFAULT_CATALOG_BASE = "https://0denko.github.io/gphotos-synology-repo";
-const CACHE_TTL_SECONDS = 300;
+const CACHE_TTL_SECONDS = 30;
 const CATALOG_FILES = ["packages-x86_64.json", "packages-arm64.json"];
 
 /**
@@ -202,7 +202,8 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
       status: 200,
       headers: {
         "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": `public, max-age=${CACHE_TTL_SECONDS}`,
+        "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+        Pragma: "no-cache",
       },
     });
   } catch (err) {

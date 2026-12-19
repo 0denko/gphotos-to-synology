@@ -53,6 +53,7 @@ test("DSM 7.3 POST for DS3622xs+ (broadwellnk) returns only x86_64 SPK", async (
   const resp = await handleRequest(req, {}, makeFakeFetch());
   assert.equal(resp.status, 200);
   assert.match(resp.headers.get("content-type"), /application\/json/);
+  assert.match(resp.headers.get("cache-control"), /no-store/);
   const data = await resp.json();
   assert.equal(data.packages.length, 1);
   assert.equal(data.packages[0].version, "1.3.0-0009");

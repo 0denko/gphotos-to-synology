@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import platform
 import re
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -206,6 +208,8 @@ class UpdateService:
             # Compare strictly by release semver — never trigger on docs/Collab.md commits or downgrades
             if status.latest_version:
                 status.update_available = is_newer_version(status.latest_version, __version__)
+                if status.update_available:
+                    self._notify_dsm_update_available(settings, status.latest_version)
             else:
                 status.update_available = False
         finally:
@@ -213,6 +217,49 @@ class UpdateService:
                 client.close()
 
         return status
+
+    @staticmethod
+    def _notify_dsm_update_available(
+        settings: Settings,
+        latest_version: str,
+        *,
+        synodsmnotify_path: str = "/usr/syno/bin/synodsmnotify",
+    ) -> bool:
+        """Send a one-time DSM desktop notification via synodsmnotify when a new release is found."""
+        binary = synodsmnotify_path if Path(synodsmnotify_path).is_file() else shutil.which("synodsmnotify")
+        if not binary:
+            return False
+
+        marker_path = settings.data_dir / "last_notified_update.txt"
+        try:
+            if marker_path.is_file() and marker_path.read_text(encoding="utf-8").strip() == latest_version:
+                return False
+        except OSError:
+            pass
+
+        try:
+            proc = subprocess.run(
+                [
+                    binary,
+                    "@administrators",
+                    "Google Photos Migrator",
+                    f"Update available: v{latest_version} (installed: v{__version__}). Open Package Center to update.",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if proc.returncode == 0:
+                try:
+                    settings.data_dir.mkdir(parents=True, exist_ok=True)
+                    marker_path.write_text(latest_version + "\n", encoding="utf-8")
+                except OSError:
+                    pass
+                return True
+        except Exception as exc:
+            logger.debug("synodsmnotify skipped: %s", exc)
+        return False
 
     def trigger_self_update(
         self,

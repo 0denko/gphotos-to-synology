@@ -33,3 +33,10 @@ node --test synology-spk/package-source-worker/test/worker.test.mjs
    - **Name:** `GPhotos Migrator`
    - **Location:** `https://gphotos-synology-repo.<your-subdomain>.workers.dev`
    - Click **OK**. Package Center will now offer one-click **Install** and **Update** automatically whenever a new release updates `0denko/gphotos-synology-repo`.
+
+## DSM Package Center Feed Caching Note
+
+The Worker returns `Cache-Control: no-store` and refreshes upstream GitHub Pages catalogs every 30 seconds. However, **Synology DSM Package Center maintains its own internal community-feed cache** and may continue showing the previous version for several hours even after clicking Refresh or running `synopkg chkupgradepkg`.
+
+To force immediate update discovery in Package Center, open **Package Center → Settings → Package Sources**, **Delete** the `GPhotos Migrator` source, click **OK**, and **Add** the same Worker URL again.
+

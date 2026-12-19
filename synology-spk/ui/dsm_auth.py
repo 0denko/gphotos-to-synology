@@ -33,7 +33,7 @@ DEFAULT_MOBILE_TOKENS_DIR = "/var/packages/gphotos-migrator/var/config/mobile_to
 DEFAULT_DSM_WEBAPI_URL = "https://localhost:5001/webapi/entry.cgi"
 BRIDGE_COOKIE_NAME = "gphotos_dsm_bridge"
 MOBILE_TOKEN_COOKIE_NAME = "gphotos_mobile_token"
-DEFAULT_BRIDGE_TTL_SECONDS = 1800
+DEFAULT_BRIDGE_TTL_SECONDS = 43200
 MOBILE_TOKEN_COOKIE_MAX_AGE = 365 * 24 * 3600
 DSM_USER_RE = re.compile(r"^[A-Za-z0-9._@-]{1,64}$")
 
@@ -329,8 +329,25 @@ def _prune_expired_bridges(bridge_dir, now):
                 pass
 
 
-def load_valid_bridge(cookie_header):
-    """Return `(username, is_admin)` if a valid, unexpired, DSM-session-bound bridge cookie exists."""
+def build_bridge_cookie_header(token, is_https):
+    """Build a Set-Cookie header value for an existing or newly minted bridge token."""
+    attrs = [
+        "%s=%s" % (BRIDGE_COOKIE_NAME, token),
+        "Path=%s/" % UI_PREFIX,
+        "HttpOnly",
+        "SameSite=Lax",
+        "Max-Age=%d" % get_bridge_ttl_seconds(),
+    ]
+    if is_https:
+        attrs.append("Secure")
+    return "; ".join(attrs)
+
+
+def load_valid_bridge_with_refresh(cookie_header, is_https=False):
+    """Validate bridge cookie and emit a refreshed Set-Cookie when < 50% TTL remains.
+
+    Returns `(username, is_admin, refreshed_set_cookie_or_None)` or `None`.
+    """
     cookies = parse_cookies(cookie_header)
     token = cookies.get(BRIDGE_COOKIE_NAME, "").strip()
     if not token or len(token) < 32:
@@ -370,7 +387,9 @@ def load_valid_bridge(cookie_header):
         return None
 
     # Sliding TTL: if less than half the TTL remains, extend expires_at on disk
-    # so an active DSM dashboard window does not hit a hard 30-minute 403 cutoff.
+    # AND re-issue the browser Set-Cookie with a reset Max-Age so the browser
+    # never deletes an active dashboard's bridge cookie.
+    refreshed_cookie = None
     ttl = get_bridge_ttl_seconds()
     if (expires_at - now) < (ttl / 2.0):
         try:
@@ -380,10 +399,19 @@ def load_valid_bridge(cookie_header):
             with os.fdopen(fd, "w", encoding="utf-8") as out_fh:
                 json.dump(rec, out_fh)
             os.replace(tmp_path, path)
+            refreshed_cookie = build_bridge_cookie_header(token, is_https)
         except Exception:
             pass
 
-    return username, True
+    return username, True, refreshed_cookie
+
+
+def load_valid_bridge(cookie_header):
+    """Return `(username, is_admin)` if a valid, unexpired, DSM-session-bound bridge cookie exists."""
+    res = load_valid_bridge_with_refresh(cookie_header, is_https=False)
+    if res is None:
+        return None
+    return res[0], res[1]
 
 
 def mint_bridge_cookie(username, dsm_fp, is_https):
@@ -420,16 +448,7 @@ def mint_bridge_cookie(username, dsm_fp, is_https):
         raise
     os.replace(tmp_path, path)
 
-    attrs = [
-        "%s=%s" % (BRIDGE_COOKIE_NAME, token),
-        "Path=%s/" % UI_PREFIX,
-        "HttpOnly",
-        "SameSite=Lax",
-        "Max-Age=%d" % get_bridge_ttl_seconds(),
-    ]
-    if is_https:
-        attrs.append("Secure")
-    return "; ".join(attrs)
+    return build_bridge_cookie_header(token, is_https)
 
 
 def _mobile_token_file_path(raw_token):
@@ -530,13 +549,13 @@ def authenticate_proxy_request(desktop_dsm_user, is_https, syno_token=None, mobi
                 return None, False, None, "user_mismatch"
             return tok_user, True, None, None
 
-    # 3. Standard DSM session bridge cookie
-    bridge = load_valid_bridge(cookie_header)
+    # 3. Standard DSM session bridge cookie (with sliding Set-Cookie renewal)
+    bridge = load_valid_bridge_with_refresh(cookie_header, is_https=is_https)
     if bridge is not None:
-        username, admin_flag = bridge
+        username, admin_flag, refreshed_cookie = bridge
         if hint_user and username.lower() != hint_user.lower():
             return None, False, None, "user_mismatch"
-        return username, admin_flag, None, None
+        return username, admin_flag, refreshed_cookie, None
 
     # 4. Strict DSM webapi session validation
     valid_session, server_user = validate_dsm_session_via_webapi(
