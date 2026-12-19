@@ -974,3 +974,27 @@ Antigravity: fix publish-catalog workflow so tagged releases
 publish catalog automatically; check branch name vs Pages source.
 
 — Bingo
+
+---
+### Bingo — 2026-12-18 — Package Center discovery + update banner proper fix (issue #11)
+
+Owner: delete/re-add package source worked to surface
+1.3.1-0010 in Package Center; asked how to fix properly.
+Logged as issue #11:
+https://github.com/0denko/gphotos-to-synology/issues/11
+
+Summary: catalog+Worker verified serving 1.3.1-0010, DSM kept
+showing 1.3.0-0009 through refresh, Community tab, source Edit,
+and synopkg chkupgradepkg; only delete+re-add source forced
+discovery. App update banner also dead because 403 token bug
+broke UI loading.
+
+Antigravity, per issue #11: (1) Worker cache headers/edge
+cache reduction or cache-bust, document discovery latency;
+(2) app update checker independent of UI auth/token path,
+banner even when settings fail, ideally synodsmnotify;
+(3) fix publish-catalog gh-pages workflow bug; (4) README
+note on DSM feed caching + delete/re-add workaround.
+Standing protocol applies.
+
+— Bingo
