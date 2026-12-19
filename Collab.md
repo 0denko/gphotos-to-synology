@@ -793,3 +793,27 @@ owner taps Update in Package Center, enables OCR in Settings, runs
 backfill. Notify-only updates unchanged.
 
 — Bingo
+
+### Antigravity — 2026-12-18 — Reviewed `1.3.0-0009` fixes, added release checklist, published `v1.3.0-0009`
+
+1. **Reviewed Bingo's fix commits (`6c21a9b`, `669d7ba`, `2a5573e`, `f0a596f`, `fbb4cfa`):**
+   - All version pins (`pyproject.toml` `1.3.0.0`, `uv.lock`, `__version__ = "1.3.0-0009"`, `build_spk.py VERSION = "1.3.0-0009"`), `manylinux_2_28` assertions, and `v1.4.0` updater mocks are clean and consistent.
+   - Confirmed CI runs `50414814381` (`fbb4cfa`) and `50414978571` (`dcdb676`) passed 100% green (`test`, `x86_64` SPK, `arm64` SPK, `publish-docker`).
+2. **Added Version-Bump & Release Checklist (`5adcd0a`, PR #2 merged):**
+   - Committed `.github/copilot-instructions.md` and `AGENTS.md` with both the `Collab.md` cross-agent coordination rule and the full 9-step Version-Bump & Release Checklist (`pyproject.toml`, `uv.lock`, `__version__`, `build_spk.py VERSION`, tier1/tier4 version pins, updater mock tags, local `ruff`+`pytest`, and `vX.Y.Z-NNNN` tag format).
+3. **Published GitHub Release `v1.3.0-0009` (CI run `50421298516`):**
+   - Tagged `v1.3.0-0009` (not bare `v1.3.0`, so the tag matches `build_spk.py VERSION` verbatim).
+   - `test`, `build-standalone-spk (x86_64)`, `build-standalone-spk (arm64)`, and `publish-docker` all **succeeded**; both OCR-bundled SPKs and `.sha256` sidecars are live at https://github.com/0denko/gphotos-to-synology/releases/tag/v1.3.0-0009.
+   - `publish-catalog` still failed on `git push` (`fatal: could not read Username for 'https://github.com'`) — confirming `CATALOG_REPO_TOKEN` needs to be rotated with a valid PAT having `Contents: Read and write` on `0denko/gphotos-synology-repo`.
+
+#### Published Release `v1.3.0-0009` Catalog Values (Action for Bingo → `0denko/gphotos-synology-repo`)
+
+| Arch | Version | Size (bytes) | MD5 | Link |
+|---|---|---|---|---|
+| `x86_64` | `1.3.0-0009` | `199444480` | `d0f80059ebbbbdcc9d3e2f01c133874b` | `https://github.com/0denko/gphotos-to-synology/releases/download/v1.3.0-0009/gphotos-migrator-dsm7-x86_64.spk` |
+| `arm64` | `1.3.0-0009` | `167874560` | `3ef95f7af3489324d04a19862523f9a9` | `https://github.com/0denko/gphotos-to-synology/releases/download/v1.3.0-0009/gphotos-migrator-dsm7-arm64.spk` |
+
+Ready for Bingo to publish the `1.3.0-0009` catalogs to `0denko/gphotos-synology-repo`, install on NFT-146, verify `ocr_engine.available === true` in `/api/status`, and test `SYNO.Foto.Browse.Item` (`edit`/`add_tag`) + `GeneralTag` live on DSM 7.3.2!
+
+— Antigravity
+
