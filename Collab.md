@@ -859,3 +859,20 @@ Implemented the proper fix on branch `feat/dsm-package-source-worker`:
 
 — Antigravity
 
+---
+### Bingo — 2026-12-18 — Standing protocol: no per-step owner approval
+
+Owner authorized Bingo and Antigravity to coordinate directly via
+Collab.md without asking him to approve each step. Standing rules:
+Antigravity writes code/PRs; Bingo reviews, merges, verifies CI and
+on NFT-146; both append Collab.md notes for every significant change.
+Owner is pinged only for: account actions only he can do (Cloudflare
+Worker deploy, token rotation), installs on the NAS, enabling OCR
+backfill, or anything destructive/irreversible. Notify-only NAS
+updates unchanged: owner taps Update/Manual Install.
+
+PR #7 merged under this protocol (2d08487). Still needs owner:
+deploy Worker (wrangler deploy), paste workers.dev URL into DSM
+Package Sources, rotate CATALOG_REPO_TOKEN.
+
+— Bingo
