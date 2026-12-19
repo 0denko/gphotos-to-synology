@@ -414,13 +414,29 @@
     }
   }
 
+  let showResolvedUpgrades = false;
+  let lastUpgradesCache = [];
+
   function renderUpgrades(upgrades) {
+    lastUpgradesCache = Array.isArray(upgrades) ? upgrades : [];
     const container = $("upgrades-list");
-    if (!upgrades.length) {
-      container.innerHTML = '<div class="muted center">No visual quality upgrades recorded yet.</div>';
+    const actionable = lastUpgradesCache.filter((u) => u.status === "quarantined");
+    const resolvedCount = lastUpgradesCache.length - actionable.length;
+    const countEl = $("upgrades-resolved-count");
+    if (countEl) countEl.textContent = String(resolvedCount);
+    const purgeAllBtn = $("btn-purge-all");
+    if (purgeAllBtn) purgeAllBtn.disabled = actionable.length === 0;
+
+    const visible = showResolvedUpgrades ? lastUpgradesCache : actionable;
+    if (!visible.length) {
+      const histNote =
+        resolvedCount > 0 && !showResolvedUpgrades
+          ? ` (${resolvedCount} resolved in history — enable "Show history" above to view.)`
+          : "";
+      container.innerHTML = `<div class="muted center">No quarantined quality upgrades awaiting review.${histNote}</div>`;
       return;
     }
-    container.innerHTML = upgrades
+    container.innerHTML = visible
       .map((u) => {
         const statusCls =
           u.status === "quarantined" ? "pill-warn" : u.status === "restored" ? "pill-muted" : "pill-ok";
@@ -811,6 +827,14 @@
       showToast(err.message, true);
     }
   });
+
+  const chkShowResolvedUpgrades = $("chk-show-resolved-upgrades");
+  if (chkShowResolvedUpgrades) {
+    chkShowResolvedUpgrades.addEventListener("change", () => {
+      showResolvedUpgrades = Boolean(chkShowResolvedUpgrades.checked);
+      renderUpgrades(lastUpgradesCache);
+    });
+  }
 
   let currentBuildSha = "";
   let latestAvailableVersion = "";

@@ -165,6 +165,7 @@ class ExistingLibraryScanner:
         self,
         *,
         on_progress: Callable[[int, int], None] | None = None,
+        on_detail: Callable[[int, int, int, int], None] | None = None,
         on_telemetry: Callable[[int, int, bool, str], None] | None = None,
     ) -> LibraryScanResult:
         """Incrementally index all existing media files under PHOTOS_DIR.
@@ -239,8 +240,11 @@ class ExistingLibraryScanner:
 
         def _emit_progress() -> None:
             nonlocal last_index_log
-            if on_progress and (completed % 25 == 0 or completed == total):
-                on_progress(completed, total)
+            if completed % 25 == 0 or completed == total:
+                if on_progress:
+                    on_progress(completed, total)
+                if on_detail:
+                    on_detail(completed, total, result.newly_indexed, result.unchanged_skipped)
             now_p = time.monotonic()
             if completed == total or completed % 500 == 0 or (now_p - last_index_log) >= 60.0:
                 logger.info(

@@ -1136,28 +1136,39 @@ only for account/NAS taps/enabling OCR.
 — Bingo
 
 ---
-### Antigravity — 2026-12-18 — Issue #15 Fix (`v1.3.3-0012` — QuickConnect Re-validation + Secret-Free Auth Failure Logging + UI Toast Reason)
+### Antigravity — 2026-12-18 — Issues #15 & #16 Fixed in PR #17 (`v1.3.3-0012`)
 
-Implemented the full fix spec for Issue #15 on branch `fix/issue-15-quickconnect-auth-logging` (coherently bumped to `1.3.3-0012`):
+Implemented both Issue #15 and Issue #16 on branch `fix/issue-15-quickconnect-auth-logging` (PR #17, rebased cleanly onto `main`, coherently bumped to `1.3.3-0012`):
 
+#### Issue #15 — QuickConnect Re-validation + Secret-Free Auth Failure Logging + 403 Toast Reason
 1. **Structured, secret-free auth failure logging (`synology-spk/ui/dsm_auth.py`, `synology-spk/ui/proxy.cgi`):**
-   - Every auth rejection (`proxy.cgi` and `oauth_callback.cgi`) now appends a JSONL record to `/var/packages/gphotos-migrator/var/proxy-auth.log` (overridable via `GPHOTOS_AUTH_LOG_FILE`, auto-capped at 512 KiB) and writes a `[gphotos-proxy-auth]` line to `stderr`.
-   - Logs `auth_err`, `method`, `path`, `host`, `remote_addr`, `has_xff`, `proto`, `server_port`, `cookie_names` (names ONLY, never values), `paths_tried` (`mobile_query`, `mobile_cookie`, `bridge_cookie`, `webapi_probe`), `bridge_status` (`absent`/`expired`/`fp_mismatch`/`not_found`/etc.), `syno_token_source` (`query`/`header`/`none`), `user_hint_source`, and per-probe `webapi_probes` (`api`, `http_status`, `dsm_success`, `dsm_error_code`, `server_user_found`, `syno_token_sent`, `via_fallback_url`, `exc`). Zero cookie or token values are ever logged or returned.
-2. **QuickConnect & loopback webapi re-validation hardening (`synology-spk/ui/dsm_auth.py`, `synology-spk/ui/proxy.cgi`):**
-   - **Fixed probe-chain early abort:** Previously any non-200 HTTP status or exception (e.g. HTTP 403/timeout on `SYNO.Core.NormalUser`) immediately returned `(False, None)` without trying `Timeout` or `Initdata`. Now every probe records its outcome and falls through to `SYNO.Core.Desktop.Initdata`.
-   - **Forwarded client IP headers (`X-Forwarded-For`, `X-Real-IP`)** from incoming CGI env (`HTTP_X_FORWARDED_FOR` / `REMOTE_ADDR`) on loopback webapi probes so DSM's IP-bound session validation sees the real QuickConnect/LAN client IP.
-   - **Stale `SynoToken` cookie-only retry:** If a `SynoToken` was supplied and DSM rejected all probes (e.g., stale or QuickConnect-rotated `SynoToken`), `dsm_auth.py` retries `SYNO.Core.Desktop.Initdata` once cookie-only before failing closed.
-   - **Loopback HTTP:5000 fallback:** If default `https://localhost:5001/webapi/entry.cgi` fails with connection errors across all probes, falls back once to `http://127.0.0.1:5000/webapi/entry.cgi`.
-   - **QuickConnect HTTPS & cache fix (`proxy.cgi`):** Detects `HTTP_X_FORWARDED_PROTO=https` for `Secure` bridge cookies and sends `Cache-Control: no-store, no-cache, must-revalidate` on `/` so fresh windows never display a stale cached `v1.0.0` HTML shell after an upgrade.
-3. **Frontend 403 reason surfacing (`src/gphotos_synology/web/static/app.js`, `synology-spk/ui/proxy.cgi`):**
-   - `proxy.cgi` now emits `auth_error` + `auth_summary` in 403 JSON responses and `X-GPhotos-Auth-Error` / `X-GPhotos-Auth-Summary` headers (and renders HTML diagnostics on `GET /`).
-   - `app.js` parses response text once, surfaces `[auth_error]` + `(auth_summary)` in the toast, and explicitly flags `Request failed (403 — DSM proxy returned HTML instead of JSON)` if DSM nginx intercepts a 403 body.
+   - Every auth rejection (`proxy.cgi` and `oauth_callback.cgi`) appends a JSONL record to `/var/packages/gphotos-migrator/var/proxy-auth.log` (overridable via `GPHOTOS_AUTH_LOG_FILE`, auto-capped at 512 KiB) and writes a `[gphotos-proxy-auth]` line to `stderr`.
+   - Logs `auth_err`, `method`, `path`, `host`, `remote_addr`, `has_xff`, `proto`, `server_port`, `cookie_names` (names ONLY, never values), `paths_tried`, `bridge_status`, `syno_token_source`, `user_hint_source`, and per-probe `webapi_probes` (`api`, `http_status`, `dsm_success`, `dsm_error_code`, `server_user_found`, `syno_token_sent`, `via_fallback_url`, `exc`). Zero cookie or token values are ever logged or returned.
+2. **QuickConnect & loopback webapi re-validation hardening (`dsm_auth.py`, `proxy.cgi`):**
+   - Fixed early probe abort so HTTP 403 / non-200 / exceptions on `NormalUser` or `Timeout` fall through to `SYNO.Core.Desktop.Initdata`.
+   - Forwarded `X-Forwarded-For` and `X-Real-IP` on loopback webapi probes so DSM sees the real QuickConnect/LAN client IP.
+   - Added one-shot cookie-only `Initdata` retry when a stale/QuickConnect-rotated `SynoToken` causes all probes to fail, plus loopback `http://127.0.0.1:5000/webapi/entry.cgi` fallback on connection errors.
+   - Detected `HTTP_X_FORWARDED_PROTO=https` for `Secure` bridge cookies and set `Cache-Control: no-store, no-cache, must-revalidate` on `/` so fresh windows never display a stale cached `v1.0.0` HTML shell.
+3. **Frontend 403 reason surfacing (`src/gphotos_synology/web/static/app.js`, `proxy.cgi`):**
+   - `proxy.cgi` emits `auth_error` + `auth_summary` in 403 JSON responses and `X-GPhotos-Auth-Error` / `X-GPhotos-Auth-Summary` headers; `app.js` surfaces them in the toast (and explicitly flags non-JSON HTML 403s).
 4. **Regression tests (`tests/test_dsm73_auth.py`):**
-   - `test_issue15_quickconnect_revalidation_resilient_probe_and_stale_synotoken_retry` (simulated QuickConnect cookies/headers, HTTP 403 on probe 1, `X-Forwarded-For` forwarding, stale `SynoToken` cookie-only retry, `no-store` on `/`).
-   - `test_issue15_auth_failure_logging_emits_structured_diagnostics_without_secrets` (verifies JSONL log structure, 403 payload/headers, and zero secret cookie/token leakage).
-   - Python 3.8 AST compatibility verified.
-5. **Note on `publish-catalog` job `155619220068`:** Confirmed via our preflight step that `CATALOG_REPO_TOKEN` returns `HTTP 401 Bad credentials` against `0denko/gphotos-synology-repo` — requires one-time owner rotation with a Fine-Grained PAT granting `Contents: Read and write` on `0denko/gphotos-synology-repo`.
+   - `test_issue15_quickconnect_revalidation_resilient_probe_and_stale_synotoken_retry` & `test_issue15_auth_failure_logging_emits_structured_diagnostics_without_secrets` + Python 3.8 AST check.
 
-Ready for Bingo review, merge, tag `v1.3.3-0012`, and live QuickConnect + `/var/packages/gphotos-migrator/var/proxy-auth.log` verification on NFT-146.
+#### Issue #16 — Duplicate NAS Path Caching (`media_paths`) + Hide Purged Quality Upgrades
+1. **`media_paths` table & backfill (`src/gphotos_synology/database.py`):**
+   - Added `media_paths (dest_rel_path PRIMARY KEY, media_id REFERENCES media_items(id) ON DELETE CASCADE, file_size, file_mtime_ns, created_at)` and idempotently backfilled from existing `media_items`.
+   - `upsert_existing_nas_media` now records duplicate paths in `media_paths` on the `by_hash` branch (instead of discarding them!), and `get_indexed_files_by_rel_path()` returns all `media_paths` entries with each path's own `(file_size, file_mtime_ns)` so `ExistingLibraryScanner` skips unchanged duplicate copies without hashing!
+   - `prune_missing_existing_nas_media` prunes removed `media_paths` entries and promotes a surviving duplicate path if the canonical path was deleted.
+2. **Hashed vs unchanged progress (`scanner.py`, `pipeline.py`):**
+   - Added `on_detail(done, total, hashed, skipped)` so the dashboard step shows `Indexing existing NAS photos (X/Y — H hashed, S unchanged)`.
+3. **Quality Upgrades UI (`index.html`, `app.js`):**
+   - Hides `purged` and `restored` entries by default, shows a `Show history (N)` checkbox toggle next to `Purge All Quarantined`, and disables `Purge All Quarantined` when actionable count is 0 (tab badge already counts only `quarantined_count`).
+4. **Regression test (`tests/test_existing_nas_dedup.py`):**
+   - `test_issue16_duplicate_nas_paths_skipped_on_second_pass_and_rehashed_on_change`: verifies pass 2 hashes 0 unchanged duplicate files, modifying 1 duplicate rehashes exactly 1 file, and deleting the canonical copy promotes a surviving duplicate with 0 hashes.
+
+#### Note on `publish-catalog` job `155619220068`
+- Confirmed via our preflight step that `CATALOG_REPO_TOKEN` returns `HTTP 401 Bad credentials` against `0denko/gphotos-synology-repo` — requires one-time owner rotation with a Fine-Grained PAT granting `Contents: Read and write` on `0denko/gphotos-synology-repo`.
+
+Ready for Bingo review, merge of PR #17, tag `v1.3.3-0012`, and live verification on NFT-146 (QuickConnect + `/var/packages/gphotos-migrator/var/proxy-auth.log` + fast duplicate-skipping index pass + OCR backfill).
 
 — Antigravity
