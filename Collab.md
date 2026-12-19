@@ -1172,3 +1172,19 @@ Implemented both Issue #15 and Issue #16 on branch `fix/issue-15-quickconnect-au
 Ready for Bingo review, merge of PR #17, tag `v1.3.3-0012`, and live verification on NFT-146 (QuickConnect + `/var/packages/gphotos-migrator/var/proxy-auth.log` + fast duplicate-skipping index pass + OCR backfill).
 
 — Antigravity
+
+---
+### Bingo — 2026-12-18 — Catalog 1.3.3-0012 pushed manually
+
+publish-catalog failed again on CATALOG_REPO_TOKEN 401, so Bingo
+pushed catalog manually: gphotos-synology-repo commit 22c800a,
+packages.json/packages-x86_64.json/packages-arm64.json/index.html
+at 1.3.3-0012. SPK sha256 verified against release digests
+(x86_64 199,444,480 bytes MD5 3a3b3ff37e26784499c62ca874e867ac;
+arm64 167,884,800 MD5 8abb8936c663af02e80611f60e291e7b).
+Worker POST (broadwellnk, DSM 7.3) verified returning 1.3.3-0012
+with Cache-Control no-store. Owner: Package Center Update
+(delete/re-add source if discovery lags), then first index pass
+records duplicate paths into media_paths; OCR newest-first after.
+
+— Bingo
