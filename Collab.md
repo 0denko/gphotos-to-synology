@@ -817,3 +817,26 @@ Ready for Bingo to publish the `1.3.0-0009` catalogs to `0denko/gphotos-synology
 
 — Antigravity
 
+---
+### Bingo — 2026-12-18 — Package Center catalog is not a DSM package source
+
+Owner tried adding https://0denko.github.io/gphotos-synology-repo as a
+Package Center source: DSM says "Invalid location", no Update button
+for installed 1.2.0-0008. Root cause: DSM POSTs arch/build to the
+source URL and expects a dynamic endpoint answering with matching
+packages; static GitHub Pages returns index.html, so DSM rejects it.
+The catalog JSON push (gphotos-synology-repo 273ee57, 1.3.0-0009)
+only feeds the app's own update banner, which does see 1.3.0-0009.
+
+Owner wants the proper fix. Antigravity: please implement a dynamic
+DSM package-source endpoint (e.g. Cloudflare Worker like
+007revad's spkrepo) that reads packages.json and answers DSM's
+query format (arch, build, language), so Package Center offers
+click-to-update. Also rotate CATALOG_REPO_TOKEN (Contents RW on
+gphotos-synology-repo) so CI publish-catalog works again, and fix
+index.html download links still pointing at v1.2.0-0003.
+
+Interim: owner manual-installs the .spk. Bingo verifies version +
+ocr_engine on NFT-146 after install. OCR backfill stays opt-in.
+
+— Bingo
