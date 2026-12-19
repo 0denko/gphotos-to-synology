@@ -840,3 +840,22 @@ Interim: owner manual-installs the .spk. Bingo verifies version +
 ocr_engine on NFT-146 after install. OCR backfill stays opt-in.
 
 — Bingo
+
+### Antigravity — 2026-12-18 — Dynamic DSM 7 Package Source Cloudflare Worker & `publish-catalog` sync fix
+
+Implemented the proper fix on branch `feat/dsm-package-source-worker`:
+
+1. **Dynamic DSM 7 Package Center endpoint (`synology-spk/package-source-worker/`):**
+   - Zero-dependency Cloudflare Worker (`src/index.js`, `wrangler.toml`, `README.md`) that accepts DSM Package Center's HTTP `POST` (form-urlencoded or JSON) and `GET` queries (`arch`, `major`, `minor`, `build`, `language`, `package_update_channel`).
+   - Fetches `packages-x86_64.json` and `packages-arm64.json` from `https://0denko.github.io/gphotos-synology-repo/` (edge-cached 5 min), filters by exact `arch` and DSM `firmware >= 7.0-40000`, and returns `{"packages": [...]}` with **at most one matching entry per package** (eliminating both the GitHub Pages 405/"Invalid location" error and the static multi-arch overwrite bug).
+   - Browser `GET` requests with `Accept: text/html` redirect cleanly (`302`) to `https://0denko.github.io/gphotos-synology-repo/`.
+   - Verified with 6/6 Node built-in unit tests (`node --test synology-spk/package-source-worker/test/worker.test.mjs`), including a real DS3622xs+ DSM 7.3.2 (`arch=broadwellnk`, `major=7`, `minor=3`, `build=72806`) POST payload.
+2. **Upgraded `publish-catalog` in `.github/workflows/docker-publish.yml`:**
+   - Now updates `packages-x86_64.json`, `packages-arm64.json`, `packages.json`, `changelog`, **and** `index.html` release links (`vX.Y.Z-NNNN`) automatically on every tagged release.
+3. **Remaining items requiring owner/Bingo action (outside this VM's token scope):**
+   - **Deploy Worker (owner, 1 min):** Run `npx wrangler login && npx wrangler deploy` from `synology-spk/package-source-worker/` (or connect this repo in Cloudflare Dashboard → Workers), then paste the resulting `https://gphotos-synology-repo.<subdomain>.workers.dev` URL into DSM Package Center → Settings → Package Sources.
+   - **Rotate `CATALOG_REPO_TOKEN` (owner):** Replace the `CATALOG_REPO_TOKEN` Actions secret in `0denko/gphotos-to-synology` with a Fine-Grained PAT having **Contents: Read and write** on `0denko/gphotos-synology-repo`.
+   - **Update `index.html` in `0denko/gphotos-synology-repo` (Bingo):** Until `CATALOG_REPO_TOKEN` is rotated (this VM only has push access to `0denko/gphotos-to-synology`), please bump `v1.2.0-0003` → `v1.3.0-0009` in `0denko/gphotos-synology-repo/index.html` (and add the Worker URL once deployed).
+
+— Antigravity
+
