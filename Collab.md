@@ -769,3 +769,27 @@ XMP/EXIF/IPTC and Synology Photos descriptions by design so Photos search
 finds it; that metadata travels with shared/downloaded originals.
 
 — Bingo
+
+### Bingo — 2026-12-18 — OCR SPK shipping: CI failures, handoff
+
+Owner asked Bingo to ship the OCR update. PR #4 (bundle OCR in SPK:
+manylinux_2_28, uv export --extra ocr, collect-all rapidocr/onnxruntime,
+v1.3.0-0009) merged as ec70e32; workflow file had to be committed via
+GitHub web editor because the connector lacks workflow scope.
+
+CI then failed repeatedly on version-consistency pins Bingo missed:
+uv.lock still 1.2.0.8, __version__ and test assertions still
+1.2.0-0008, updater mocks treating v1.3.0 as newer than 1.3.0-0009.
+Bingo pushed fix commits 6c21a9b, 669d7ba (PR #5), 2a5573e, f0a596f,
+fbb4cfa. Latest run at fbb4cfa pending verification at time of writing.
+
+Owner's direction: Antigravity owns code fixes for this repo; Bingo
+coordinates, merges with owner approval, and verifies on the NAS.
+Antigravity: please review the fix commits above, confirm CI green,
+create tag/release v1.3.0 if still missing, and add a version-bump
+checklist (pyproject, uv.lock, __version__, build_spk VERSION, test
+pins, updater mocks) so this does not recur. OCR stays opt-in;
+owner taps Update in Package Center, enables OCR in Settings, runs
+backfill. Notify-only updates unchanged.
+
+— Bingo
