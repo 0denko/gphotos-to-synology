@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import concurrent.futures
+import ctypes
 import logging
 import os
+import platform
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -39,8 +42,52 @@ IGNORED_DIR_NAMES: set[str] = {
 }
 
 
+# Linux ioprio_set syscall numbers by architecture
+_IOPRIO_SET_SYSCALL_NR = {
+    "x86_64": 251,
+    "amd64": 251,
+    "aarch64": 30,
+    "arm64": 30,
+    "armv7l": 314,
+}
+_IOPRIO_WHO_PROCESS = 1
+_IOPRIO_CLASS_BE = 2
+_IOPRIO_CLASS_IDLE = 3
+_IOPRIO_CLASS_SHIFT = 13
+
+# Disk iowait thresholds (%) to keep USB drives responsive for DSM & dashboard
+_IOWAIT_THROTTLE_PCT = 60.0
+_IOWAIT_HEAVY_PCT = 80.0
+
+
+def _lower_worker_io_priority() -> bool:
+    """Best-effort Linux ioprio_set on the current worker thread (IDLE, fallback BE/7).
+
+    Returns True if the kernel accepted the lowered I/O priority, False otherwise.
+    Never raises on unsupported architectures, non-Linux OSes, or restricted containers.
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    nr = _IOPRIO_SET_SYSCALL_NR.get(platform.machine().lower())
+    if nr is None:
+        return False
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        syscall_fn = libc.syscall
+        syscall_fn.restype = ctypes.c_long
+        # Try IDLE class first (yields disk queue to all interactive DSM/dashboard I/O)
+        idle_prio = (_IOPRIO_CLASS_IDLE << _IOPRIO_CLASS_SHIFT) | 0
+        if syscall_fn(nr, _IOPRIO_WHO_PROCESS, 0, idle_prio) == 0:
+            return True
+        # Fall back to Best-Effort lowest priority (7) if CAP_SYS_ADMIN is required for IDLE
+        be_low_prio = (_IOPRIO_CLASS_BE << _IOPRIO_CLASS_SHIFT) | 7
+        return syscall_fn(nr, _IOPRIO_WHO_PROCESS, 0, be_low_prio) == 0
+    except Exception:
+        return False
+
+
 def _lower_worker_priority() -> None:
-    """Run indexer worker threads at reduced scheduling priority on Linux/POSIX."""
+    """Run indexer worker threads at reduced CPU (nice +10) and I/O (ionice idle/BE7) priority."""
     if hasattr(os, "nice"):
         try:
             current = os.nice(0)
@@ -49,18 +96,19 @@ def _lower_worker_priority() -> None:
                 os.nice(delta)
         except OSError:
             pass
+    _lower_worker_io_priority()
 
 
 def _compute_fingerprint_worker(path: Path, compute_visual: bool) -> MediaFingerprint:
     return compute_media_fingerprint(path, compute_visual=compute_visual)
 
 
-def _read_proc_stat_cpu() -> tuple[int, int] | None:
-    """Return `(busy_ticks, total_ticks)` from Linux `/proc/stat`, excluding disk iowait from busy.
+def _read_proc_stat_cpu_and_iowait() -> tuple[int, int, int] | None:
+    """Return `(busy_ticks, iowait_ticks, total_ticks)` from Linux `/proc/stat`.
 
     `/proc/stat` `cpu` fields: user, nice, system, idle, iowait, irq, softirq, steal, ...
-    Counting `iowait` as non-CPU-busy ensures disk-bound NAS activity (like Synology Photos
-    indexing) does not falsely trigger CPU throttling.
+    Separating `busy` (non-idle, non-iowait) from `iowait` allows independent CPU and
+    disk-saturation politeness throttling.
     """
     try:
         with open("/proc/stat", encoding="utf-8") as fh:
@@ -76,10 +124,19 @@ def _read_proc_stat_cpu() -> tuple[int, int] | None:
         vals = [int(x) for x in parts[:8]]
     except ValueError:
         return None
-    idle_and_iowait = vals[3] + vals[4]
+    iowait = vals[4]
+    idle_and_iowait = vals[3] + iowait
     total = sum(vals)
     busy = max(0, total - idle_and_iowait)
-    return busy, total
+    return busy, iowait, total
+
+
+def _read_proc_stat_cpu() -> tuple[int, int] | None:
+    """Return `(busy_ticks, total_ticks)` from Linux `/proc/stat`, excluding disk iowait."""
+    sample = _read_proc_stat_cpu_and_iowait()
+    if sample is None:
+        return None
+    return sample[0], sample[2]
 
 
 @dataclass
@@ -105,26 +162,34 @@ class ExistingLibraryScanner:
     def __init__(self, settings: Settings, db: StateDB) -> None:
         self.settings = settings
         self.db = db
-        self._prev_cpu_sample: tuple[int, int] | None = None
+        self._prev_cpu_sample: tuple[int, int, int] | None = None
 
     def _effective_max_workers(self) -> int:
         configured = getattr(self.settings, "index_workers", 2)
         return max(1, min(int(configured), MAX_INDEX_WORKERS))
 
-    def _sample_system_cpu_pct(self) -> float | None:
-        """Return system-wide CPU busy percentage (0..100, excluding disk iowait) since last sample."""
-        cur = _read_proc_stat_cpu()
+    def _sample_system_load(self) -> tuple[float | None, float | None]:
+        """Return `(cpu_busy_pct, iowait_pct)` (0..100) since last sample."""
+        cur = _read_proc_stat_cpu_and_iowait()
         if cur is None:
-            return None
+            return None, None
         prev = self._prev_cpu_sample
         self._prev_cpu_sample = cur
         if prev is None:
-            return None
-        d_total = cur[1] - prev[1]
+            return None, None
+        d_total = cur[2] - prev[2]
         if d_total <= 0:
-            return None
+            return None, None
         d_busy = max(0, cur[0] - prev[0])
-        return min(100.0, max(0.0, (d_busy / d_total) * 100.0))
+        d_iowait = max(0, cur[1] - prev[1])
+        cpu_pct = min(100.0, max(0.0, (d_busy / d_total) * 100.0))
+        iowait_pct = min(100.0, max(0.0, (d_iowait / d_total) * 100.0))
+        return cpu_pct, iowait_pct
+
+    def _sample_system_cpu_pct(self) -> float | None:
+        """Return system-wide CPU busy percentage (0..100, excluding disk iowait) since last sample."""
+        cpu_pct, _ = self._sample_system_load()
+        return cpu_pct
 
     def _compute_active_limit(
         self,
@@ -132,32 +197,54 @@ class ExistingLibraryScanner:
         current_limit: int,
         *,
         cpu_pct: float | None = None,
+        iowait_pct: float | None = None,
     ) -> tuple[int, float, str]:
-        """CPU-based politeness throttle: shed concurrency only when actual CPU load is high.
+        """CPU and disk-I/O politeness throttle: shed concurrency under heavy CPU or USB disk saturation.
 
-        Disk I/O wait is excluded from CPU utilization so disk-bound NAS jobs do not
-        needlessly throttle the indexer.
         Returns `(active_worker_limit, optional_yield_sleep_seconds, throttle_reason)`.
         """
-        if max_workers <= 1:
-            return 1, 0.0, ""
-        measured = self._sample_system_cpu_pct() if cpu_pct is None else cpu_pct
-        if measured is None:
-            return max_workers, 0.0, ""
+        if cpu_pct is None and iowait_pct is None:
+            cpu_pct, iowait_pct = self._sample_system_load()
 
-        throttle_pct = float(getattr(self.settings, "index_throttle_cpu_pct", 90))
-        yield_pct = float(getattr(self.settings, "index_yield_cpu_pct", 100))
-        if yield_pct < throttle_pct:
-            yield_pct = throttle_pct
-        recover_pct = throttle_pct * 0.85
+        # 1. Disk iowait politeness (even with 1 worker, yield briefly on saturated USB disks)
+        io_limit = max_workers
+        io_sleep = 0.0
+        io_reason = ""
+        if iowait_pct is not None:
+            if iowait_pct >= _IOWAIT_HEAVY_PCT:
+                io_limit = 1
+                io_sleep = 0.15
+                io_reason = f"Disk IO {round(iowait_pct)}%"
+            elif iowait_pct >= _IOWAIT_THROTTLE_PCT:
+                io_limit = 1
+                io_sleep = 0.05
+                io_reason = f"Disk IO {round(iowait_pct)}%"
 
-        if measured >= yield_pct:
-            return 1, 0.05, f"CPU {round(measured)}%"
-        if measured >= throttle_pct:
-            return 1, 0.0, f"CPU {round(measured)}%"
-        if current_limit < max_workers and measured >= recover_pct:
-            return current_limit, 0.0, f"CPU {round(measured)}%"
-        return max_workers, 0.0, ""
+        # 2. CPU politeness throttle (with hysteresis)
+        cpu_limit = max_workers
+        cpu_sleep = 0.0
+        cpu_reason = ""
+        if max_workers > 1 and cpu_pct is not None:
+            throttle_pct = float(getattr(self.settings, "index_throttle_cpu_pct", 90))
+            yield_pct = float(getattr(self.settings, "index_yield_cpu_pct", 100))
+            if yield_pct < throttle_pct:
+                yield_pct = throttle_pct
+            recover_pct = throttle_pct * 0.85
+
+            if cpu_pct >= yield_pct:
+                cpu_limit, cpu_sleep, cpu_reason = 1, 0.05, f"CPU {round(cpu_pct)}%"
+            elif cpu_pct >= throttle_pct:
+                cpu_limit, cpu_sleep, cpu_reason = 1, 0.0, f"CPU {round(cpu_pct)}%"
+            elif current_limit < max_workers and cpu_pct >= recover_pct:
+                cpu_limit, cpu_sleep, cpu_reason = current_limit, 0.0, f"CPU {round(cpu_pct)}%"
+
+        final_limit = max(1, min(io_limit, cpu_limit))
+        final_sleep = max(io_sleep, cpu_sleep)
+        if io_reason and cpu_reason:
+            final_reason = f"{cpu_reason}, {io_reason}"
+        else:
+            final_reason = io_reason or cpu_reason
+        return final_limit, final_sleep, final_reason
 
     _missing_dir_logged: ClassVar[set[str]] = set()
 
@@ -228,8 +315,8 @@ class ExistingLibraryScanner:
         active_limit = max_workers
         yield_sleep = 0.0
         throttle_reason = ""
-        # Prime baseline /proc/stat CPU counters before indexing begins
-        self._prev_cpu_sample = _read_proc_stat_cpu()
+        # Prime baseline /proc/stat CPU + iowait counters before indexing begins
+        self._prev_cpu_sample = _read_proc_stat_cpu_and_iowait()
         last_load_check = time.monotonic()
         last_index_log = time.monotonic()
         completed = 0
@@ -337,9 +424,9 @@ class ExistingLibraryScanner:
                         _emit_progress()
                         continue
 
-                    # Periodically refresh CPU-based politeness throttle
+                    # Periodically refresh CPU + disk I/O politeness throttle
                     now = time.monotonic()
-                    if max_workers > 1 and (now - last_load_check) >= _LOAD_CHECK_INTERVAL_SECONDS:
+                    if (now - last_load_check) >= _LOAD_CHECK_INTERVAL_SECONDS:
                         new_limit, new_sleep, new_reason = self._compute_active_limit(
                             max_workers, active_limit
                         )

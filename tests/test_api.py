@@ -103,3 +103,18 @@ def test_status_reports_photos_dir_for_permission_banner(tmp_path: Path) -> None
             finally:
                 os.chmod(photos_dir, 0o755)
 
+
+def test_issue18_request_timing_header_and_frontend_retry_resilience(tmp_path: Path) -> None:
+    """Issue #18: API responses emit X-Response-Time-Ms and app.js includes GET retry + staggered boot."""
+    with _make_client(tmp_path) as client:
+        resp = client.get("/api/settings")
+        assert resp.status_code == 200
+        assert "x-response-time-ms" in resp.headers
+        assert float(resp.headers["x-response-time-ms"]) >= 0.0
+
+        js = client.get("/static/app.js").text
+        assert "isTransientFetchError" in js
+        assert "refreshPrimaryStatus" in js
+        assert "refreshSecondaryTabs" in js
+        assert "NAS disk is busy" in js
+
