@@ -24,7 +24,7 @@ from PIL import Image, ImageDraw
 ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = ROOT.parent
 DIST_DIR = PROJECT_ROOT / "dist"
-VERSION = "1.3.0-0009"
+VERSION = "1.3.1-0010"
 PKG_NAME = "gphotos-migrator"
 DEFAULT_DETERMINISTIC_MTIME = 1700000000
 

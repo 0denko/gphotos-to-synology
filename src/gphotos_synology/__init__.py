@@ -1,3 +1,3 @@
 """Unattended background migration of Google Photos Takeout archives to Synology DSM."""
 
-__version__ = "1.3.0-0009"
+__version__ = "1.3.1-0010"

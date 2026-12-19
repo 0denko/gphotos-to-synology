@@ -64,22 +64,64 @@
       .replace(/'/g, "&#39;");
   }
 
-  async function apiFetch(url, options = {}) {
-    const { headers: customHeaders, ...restOptions } = options;
-    const resp = await fetch(urlFor(url), {
-      ...restOptions,
-      headers: {
-        "Content-Type": "application/json",
-        "X-Profile-Id": activeProfileId,
-        "X-Requested-With": "XMLHttpRequest",
-        ...(customHeaders || {}),
-      },
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      throw new Error(data.detail || `Request failed (${resp.status})`);
+  function getDsmSynoToken() {
+    if (!IS_CGI_PROXY) return "";
+    try {
+      const sess =
+        (window.parent && window.parent.SYNO && window.parent.SYNO.SDS && window.parent.SYNO.SDS.Session) ||
+        (window.SYNO && window.SYNO.SDS && window.SYNO.SDS.Session) ||
+        null;
+      const fromSess = sess && (sess.SynoToken || sess.synoToken);
+      if (typeof fromSess === "string" && fromSess.trim()) {
+        return fromSess.trim();
+      }
+    } catch {
+      // Ignore cross-origin parent access errors
     }
-    return data;
+    try {
+      const qs = new URLSearchParams(window.location.search || "");
+      const fromUrl = qs.get("syno_token") || qs.get("SynoToken") || "";
+      if (fromUrl.trim()) return fromUrl.trim();
+    } catch {
+      // Ignore malformed query strings
+    }
+    return "";
+  }
+
+  async function apiFetch(url, options = {}) {
+    const { headers: customHeaders, timeoutMs = 15000, ...restOptions } = options;
+    const synoToken = getDsmSynoToken();
+    const baseHeaders = {
+      "Content-Type": "application/json",
+      "X-Profile-Id": activeProfileId,
+      "X-Requested-With": "XMLHttpRequest",
+    };
+    if (synoToken) {
+      baseHeaders["X-SYNO-TOKEN"] = synoToken;
+    }
+    let controller = null;
+    let timer = null;
+    if (typeof AbortController !== "undefined" && !restOptions.signal && timeoutMs > 0) {
+      controller = new AbortController();
+      timer = setTimeout(() => controller.abort(), timeoutMs);
+    }
+    try {
+      const resp = await fetch(urlFor(url), {
+        ...restOptions,
+        ...(controller ? { signal: controller.signal } : {}),
+        headers: {
+          ...baseHeaders,
+          ...(customHeaders || {}),
+        },
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || `Request failed (${resp.status})`);
+      }
+      return data;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
   }
 
   // Tab switching
@@ -390,22 +432,27 @@
       .join("");
   }
 
+  let refreshInFlight = false;
+
   async function refreshDashboard() {
+    if (refreshInFlight) return;
+    refreshInFlight = true;
     try {
-      const [statusData, archivesData, albumsData, logsData, upgradesData] = await Promise.all([
-        apiFetch("/api/status"),
-        apiFetch("/api/archives?limit=25"),
-        apiFetch("/api/albums"),
-        apiFetch("/api/logs?limit=60"),
-        apiFetch("/api/upgrades?limit=50"),
-      ]);
-      renderStatus(statusData);
-      renderArchives(archivesData.archives || []);
-      renderAlbums(albumsData.albums || []);
-      renderLogs(logsData.logs || []);
-      renderUpgrades(upgradesData.upgrades || []);
-    } catch (err) {
-      console.error("Dashboard refresh error:", err);
+      const tasks = [
+        apiFetch("/api/status").then((d) => renderStatus(d)),
+        apiFetch("/api/archives?limit=25").then((d) => renderArchives(d.archives || [])),
+        apiFetch("/api/albums").then((d) => renderAlbums(d.albums || [])),
+        apiFetch("/api/logs?limit=60").then((d) => renderLogs(d.logs || [])),
+        apiFetch("/api/upgrades?limit=50").then((d) => renderUpgrades(d.upgrades || [])),
+      ];
+      const results = await Promise.allSettled(tasks);
+      for (const res of results) {
+        if (res.status === "rejected") {
+          console.error("Dashboard endpoint refresh error:", res.reason);
+        }
+      }
+    } finally {
+      refreshInFlight = false;
     }
   }
 

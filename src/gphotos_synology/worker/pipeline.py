@@ -120,6 +120,7 @@ class MigrationPipeline:
         self._ocr_backend = ocr_backend
         self._progress_lock = threading.Lock()
         self._op_lock = threading.RLock()
+        self._quarantine_lock = threading.RLock()
         self._cpu_count = max(1, os.cpu_count() or 1)
         self._progress = PipelineProgress(cpu_count=self._cpu_count)
         self._ocr_progress: dict[str, Any] = {
@@ -1208,7 +1209,7 @@ class MigrationPipeline:
 
     def purge_quality_upgrade(self, upgrade_id: int) -> dict[str, Any]:
         """Permanently delete a single quarantined lower-quality copy after review."""
-        with self._op_lock:
+        with self._quarantine_lock:
             settings = self.config_manager.settings
             row = self.db.get_quality_upgrade(upgrade_id)
             if row is None:
@@ -1229,7 +1230,7 @@ class MigrationPipeline:
 
     def purge_all_quarantined(self) -> int:
         """Permanently delete all quarantined lower-quality copies in batches."""
-        with self._op_lock:
+        with self._quarantine_lock:
             purged = 0
             while True:
                 batch = self.db.list_quarantined_upgrades_batch(limit=500)

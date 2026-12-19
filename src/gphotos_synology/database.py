@@ -1420,16 +1420,34 @@ class StateDB:
     # OCR tracking & resumable background queue
     # ------------------------------------------------------------------
     def list_pending_ocr_items(self, limit: int = 500) -> list[dict[str, Any]]:
-        """Return media items awaiting OCR processing, ordered oldest-first."""
+        """Return media items awaiting OCR processing, ordered newest-first.
+
+        Prioritizes capture date (`taken_at`, from EXIF DateTimeOriginal / sidecar),
+        falling back to `file_mtime_ns` when `taken_at` is absent, with `id DESC`
+        as a deterministic tie-breaker. Because processed items leave `pending`,
+        repeated calls resume cleanly in reverse-chronological order across restarts.
+        """
         with self.transaction() as conn:
             rows = conn.execute(
                 """
                 SELECT
                     id, dest_rel_path, original_filename, width, height,
-                    synology_item_id, file_size, file_mtime_ns
+                    synology_item_id, file_size, file_mtime_ns, taken_at
                 FROM media_items
                 WHERE ocr_status = 'pending'
-                ORDER BY id ASC
+                ORDER BY
+                    COALESCE(
+                        CASE
+                            WHEN taken_at IS NOT NULL AND taken_at != ''
+                            THEN CAST(strftime('%s', taken_at) AS INTEGER)
+                        END,
+                        CASE
+                            WHEN file_mtime_ns > 0
+                            THEN file_mtime_ns / 1000000000
+                        END,
+                        0
+                    ) DESC,
+                    id DESC
                 LIMIT ?
                 """,
                 (max(1, int(limit)),),
