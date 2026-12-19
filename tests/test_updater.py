@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import httpx
 
 from gphotos_synology.config import Settings
@@ -151,4 +153,33 @@ def test_update_checker_uses_release_version_not_git_commits() -> None:
     assert res2["update_available"] is True
     assert res2["latest_version"] == "9.9.9-0001"
     assert res2["error"] == ""
+
+
+def test_synodsmnotify_fires_once_per_version(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "synodsmnotify"
+    log_file = tmp_path / "notify.log"
+    fake_bin.write_text(
+        f"#!/bin/sh\necho \"$@\" >> '{log_file}'\nexit 0\n",
+        encoding="utf-8",
+    )
+    fake_bin.chmod(0o755)
+    settings = Settings(data_dir=tmp_path / "config")
+
+    # First call notifies and records marker
+    assert UpdateService._notify_dsm_update_available(
+        settings, "9.9.9-0001", synodsmnotify_path=str(fake_bin)
+    ) is True
+    # Second call for the same version is deduplicated
+    assert UpdateService._notify_dsm_update_available(
+        settings, "9.9.9-0001", synodsmnotify_path=str(fake_bin)
+    ) is False
+    # Newer version notifies again
+    assert UpdateService._notify_dsm_update_available(
+        settings, "9.9.10-0002", synodsmnotify_path=str(fake_bin)
+    ) is True
+    lines = log_file.read_text(encoding="utf-8").strip().splitlines()
+    assert len(lines) == 2
+    assert "v9.9.9-0001" in lines[0]
+    assert "v9.9.10-0002" in lines[1]
+
 

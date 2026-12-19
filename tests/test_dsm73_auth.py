@@ -984,5 +984,80 @@ def test_personal_mobile_access_link_create_use_cookie_and_revoke(tmp_path: Path
         assert bridge_pair  # keep flake/unused quiet
 
 
+def test_dsm73_sliding_bridge_reissues_set_cookie_and_header_synotoken_reauth(
+    tmp_path: Path,
+) -> None:
+    """Issue #12: sliding bridge renewal MUST emit Set-Cookie; absent bridge with X-SYNO-TOKEN header re-authenticates."""
+    bridge_dir = tmp_path / "sessions"
+    secret = "test-issue12-secret"
+    settings = Settings(
+        data_dir=tmp_path / "config",
+        work_dir=tmp_path / "work",
+        inbox_dir=tmp_path / "inbox",
+        photos_dir=tmp_path / "photos",
+        proxy_secret=secret,
+        min_free_disk_gb=0.1,
+    )
+    app = create_app(base_settings=settings, start_worker=False)
+    valid_cookie = "_SSID=live-ssid-issue12; id=live-id-issue12"
+    dsm_synotoken = "live-synotoken-issue12"
+
+    with (
+        _LiveBackend(app) as backend,
+        _MockDSMWebAPI(
+            mode="dsm73_foreign_synotoken_gated",
+            valid_cookies={"id=live-id-issue12"},
+            session_user="odanylch",
+        ) as webapi,
+    ):
+        # 1. No bridge cookie at all, only X-SYNO-TOKEN + X-DSM-User-Hint headers (as sent by app.js apiFetch)
+        st1, hdrs1, _ = _exec_cgi(
+            PROXY_CGI,
+            backend_url=backend.url,
+            dsm_webapi_url=webapi.url,
+            bridge_dir=bridge_dir,
+            proxy_secret=secret,
+            query_string="p=/api/status",
+            cookie=valid_cookie,
+            admin_users="odanylch,admin",
+            extra_env={
+                "HTTP_X_SYNO_TOKEN": dsm_synotoken,
+                "HTTP_X_DSM_USER_HINT": "odanylch",
+                "GPHOTOS_BRIDGE_TTL_SECONDS": "60",
+            },
+        )
+        assert st1 == 200
+        set_cookie1 = hdrs1.get("set-cookie", "")
+        assert "gphotos_dsm_bridge=" in set_cookie1
+        assert "Max-Age=60" in set_cookie1
+        bridge_pair = set_cookie1.split(";", 1)[0]
+
+        # 2. Age the server-side bridge session past 50% of TTL (20s remaining < 30s half-TTL)
+        bridge_files = list(bridge_dir.glob("*.json"))
+        assert len(bridge_files) == 1
+        rec = json.loads(bridge_files[0].read_text(encoding="utf-8"))
+        rec["expires_at"] = time.time() + 20.0
+        bridge_files[0].write_text(json.dumps(rec), encoding="utf-8")
+
+        # 3. Subsequent request with the bridge cookie MUST re-issue Set-Cookie resetting browser Max-Age
+        st2, hdrs2, _ = _exec_cgi(
+            PROXY_CGI,
+            backend_url=backend.url,
+            dsm_webapi_url=webapi.url,
+            bridge_dir=bridge_dir,
+            proxy_secret=secret,
+            query_string="p=/api/status",
+            cookie=f"{valid_cookie}; {bridge_pair}",
+            admin_users="odanylch,admin",
+            extra_env={"GPHOTOS_BRIDGE_TTL_SECONDS": "60"},
+        )
+        assert st2 == 200
+        set_cookie2 = hdrs2.get("set-cookie", "")
+        assert bridge_pair in set_cookie2
+        assert "Max-Age=60" in set_cookie2
+
+
+
+
 
 

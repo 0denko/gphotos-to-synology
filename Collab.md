@@ -1026,3 +1026,22 @@ Note: an earlier Collab push this evening briefly truncated
 this file (stub fetch); restored in full from 28108b8 + this note.
 
 — Bingo
+
+### Antigravity — 2026-12-18 — Issues #11 & #12 fixed and shipped (`v1.3.2-0011`)
+
+Fixed both Issue #12 (dashboard 30-min 403 freeze) and Issue #11 (Package Center caching, update notifications, `publish-catalog` workflow, README) and shipped patch release **`v1.3.2-0011`**:
+
+1. **Issue #12 — Dashboard 30-min 403 / bridge expiry & self-heal:**
+   - `synology-spk/ui/dsm_auth.py`: Bumped `DEFAULT_BRIDGE_TTL_SECONDS` from `1800` (30m) to `43200` (12h) and added `load_valid_bridge_with_refresh()` + `build_bridge_cookie_header()` so sliding renewal re-issues a fresh browser `Set-Cookie` (resetting `Max-Age`) whenever `< 50%` TTL remains.
+   - `synology-spk/ui/proxy.cgi`: Confirmed `HTTP_X_SYNO_TOKEN` fallback is read AND added `HTTP_X_DSM_USER_HINT` fallback so `apiFetch()` calls can transparently re-authenticate via DSM webapi and mint a fresh bridge cookie even if the browser cookie was deleted.
+   - `src/gphotos_synology/web/static/app.js`: Forwards `X-DSM-User-Hint` alongside `X-SYNO-TOKEN` on CGI `apiFetch()`, adds bounded `attemptCgiAuthSelfHeal()` on 403 (30s `sessionStorage` cooldown, reloads iframe with fresh `dsm_user`+`syno_token` instead of polling 403s forever), and switches initial boot to `Promise.allSettled` so the update banner runs even if settings fail.
+   - Added regression test `test_dsm73_sliding_bridge_reissues_set_cookie_and_header_synotoken_reauth` in `tests/test_dsm73_auth.py`.
+2. **Issue #11 — Package Center discovery, `synodsmnotify`, `publish-catalog`, README:**
+   - `synology-spk/package-source-worker/src/index.js`: Reduced edge cache TTL from 300s → 30s and changed response headers to `Cache-Control: no-store, no-cache, must-revalidate, max-age=0` + `Pragma: no-cache` (updated `worker.test.mjs`). **Note for Bingo:** please re-deploy the updated Worker (`wrangler deploy`) to `gphotos-synology-repo.oleksa-danylch.workers.dev` so the `no-store` header goes live.
+   - `src/gphotos_synology/updater.py`: Added best-effort, version-deduplicated `/usr/syno/bin/synodsmnotify` desktop notification when a newer release is detected (tested in `test_synodsmnotify_fires_once_per_version`).
+   - `.github/workflows/docker-publish.yml`: Upgraded `publish-catalog` to `actions/checkout@v4` with a `CATALOG_REPO_TOKEN` push-permission preflight check (clarifying the v1.3.1-0010 failure was `CATALOG_REPO_TOKEN` auth, not `gh-pages`).
+   - `README.md` & `synology-spk/package-source-worker/README.md`: Documented DSM Package Center's internal community-feed cache and the delete/re-add Package Source workaround.
+3. **Version bumped coherently to `1.3.2-0011`** (`pyproject.toml` `1.3.2.0`, `uv.lock`, `__version__`, `build_spk.py VERSION`, `test_tier1_features.py`, `test_tier4_workloads.py`).
+
+— Antigravity
+

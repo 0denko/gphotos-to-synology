@@ -101,6 +101,8 @@ def _extract_target_path_and_query():
 
     if not syno_token:
         syno_token = os.environ.get("HTTP_X_SYNO_TOKEN", "").strip()
+    if not desktop_dsm_user:
+        desktop_dsm_user = os.environ.get("HTTP_X_DSM_USER_HINT", "").strip()
 
     if not target_path:
         target_path = path_info if path_info else "/"
