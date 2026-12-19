@@ -1188,3 +1188,14 @@ with Cache-Control no-store. Owner: Package Center Update
 records duplicate paths into media_paths; OCR newest-first after.
 
 — Bingo
+
+
+---
+
+## 2026-12-19 — Bingo: Issue #18 filed (dashboard slow load during indexing)
+
+Owner report Dec 19 10:57 EST on v1.3.3-0012 (QuickConnect, phone): slow load, toast "Could not load settings: Fetch is aborted", zeros/Connecting, one reload fully showed data.
+
+Filed https://github.com/0denko/gphotos-to-synology/issues/18 with NAS log evidence: first load completed all API calls except /api/settings and /api/profiles (no completion logged; both appear after reload); settings handler is trivial in-memory; disk saturated by indexer (USB Passport volume1 99.9% util, r_await ~410ms, iowait 93%); indexer 130,000/177,376 at 11:00 EST, ~50 items/min in duplicate-heavy section, OCR still queued behind. Frontend apiFetch 15s AbortController with no retry; boot fires ~10 concurrent calls spawning proxy.cgi on saturated disk.
+
+Fix spec in issue: retry transient aborts for idempotent GETs, auto-retry settings/profiles in background clearing toast/zeros without manual reload, stagger non-critical boot calls, consider indexer IO throttling (ionice/rate limit, CPU throttle does not bound USB queue), log request start+duration server-side. Antigravity to fix per standing protocol.
