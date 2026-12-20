@@ -937,7 +937,7 @@ def test_t1_e1_build_spk_metadata_and_archive_structure(tmp_path: Path) -> None:
 
     info = parse_spk_info(extracted["info"])
     assert info["package"] == "gphotos-migrator"
-    assert info["version"] == "1.3.4-0013"
+    assert info["version"] == "1.4.0-0014"
     assert info["maintainer"] == "Oleksandr Danylchenko"
     assert info["distributor"] == "Oleksandr Danylchenko"
     assert info["os_min_ver"] == "7.0-40000"
@@ -999,7 +999,7 @@ def test_t1_e2_spk_start_stop_status_creates_0600_proxy_secret(tmp_path: Path) -
 
 
 def test_t1_e3_updater_detects_newer_semver_with_sha256_checksum(tmp_path: Path) -> None:
-    """UpdateService.get_status flags newer semver v1.4.0 and surfaces .sha256 checksum info."""
+    """UpdateService.get_status flags newer semver v1.5.0 and surfaces .sha256 checksum info."""
     settings = make_isolated_settings(tmp_path, app_build_sha="1111111")
 
     def _handler(request: httpx.Request) -> httpx.Response:
@@ -1009,16 +1009,16 @@ def test_t1_e3_updater_detects_newer_semver_with_sha256_checksum(tmp_path: Path)
                 200,
                 json={
                     "sha": "2222222222222222222222222222222222222222",
-                    "commit": {"message": "Release v1.4.0", "committer": {"date": "2026-12-01T00:00:00Z"}},
+                    "commit": {"message": "Release v1.5.0", "committer": {"date": "2026-12-01T00:00:00Z"}},
                 },
             )
         if url.endswith("/releases/latest"):
             return httpx.Response(
                 200,
                 json={
-                    "tag_name": "v1.4.0",
-                    "name": "v1.4.0",
-                    "html_url": "https://github.com/0denko/gphotos-to-synology/releases/tag/v1.4.0",
+                    "tag_name": "v1.5.0",
+                    "name": "v1.5.0",
+                    "html_url": "https://github.com/0denko/gphotos-to-synology/releases/tag/v1.5.0",
                     "assets": [
                         {
                             "name": "gphotos-migrator-dsm7-x86_64.spk",
@@ -1047,7 +1047,7 @@ def test_t1_e3_updater_detects_newer_semver_with_sha256_checksum(tmp_path: Path)
         status = UpdateService().get_status(settings, force=True, http_client=client)
 
     assert status["update_available"] is True
-    assert "1.4.0" in str(status["latest_version"])
+    assert "1.5.0" in str(status["latest_version"])
     assert status["error"] == ""
     # Surfaces checksum URL or digest field for G7
     checksum_fields = [
@@ -1126,11 +1126,11 @@ def test_t1_e5_frontend_js_syntax_and_app_js_happy_path_in_node() -> None:
 
 
 def test_t1_e6_unified_version_and_packaging_metadata() -> None:
-    """Unified v1.3.4 version across __init__.py & pyproject.toml, manylinux_2_28 pins, and uv.lock."""
-    assert gphotos_synology.__version__ == "1.3.4-0013"
+    """Unified v1.4.0 version across __init__.py & pyproject.toml, manylinux_2_28 pins, and uv.lock."""
+    assert gphotos_synology.__version__ == "1.4.0-0014"
 
     pyproject_text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "1.3.4.0"' in pyproject_text
+    assert 'version = "1.4.0.0"' in pyproject_text
     assert "pillow-heif" in pyproject_text
     assert "<12.3.0" in pyproject_text
     assert (REPO_ROOT / "uv.lock").is_file(), "G7 requires committed uv.lock"

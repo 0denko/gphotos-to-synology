@@ -676,7 +676,7 @@ def test_t4_w5_spk_build_upgrade_uninstall_and_reinstall_data_survival(tmp_path:
 def test_t4_w6_release_update_check_non_downgrade_checksum_and_watchtower_workflow(
     tmp_path: Path, mock_webhook_server: MockWebhookServer
 ) -> None:
-    """Workload 6: Full release update workflow (non-downgrade, outage error, v1.4.0 checksums, POST-only Watchtower, repo contracts)."""
+    """Workload 6: Full release update workflow (non-downgrade, outage error, v1.5.0 checksums, POST-only Watchtower, repo contracts)."""
     token = "w6-token"
     settings = make_isolated_settings(
         tmp_path,
@@ -706,15 +706,15 @@ def test_t4_w6_release_update_check_non_downgrade_checksum_and_watchtower_workfl
         st2 = updater.get_status(settings, force=True, http_client=c)
     assert st2["error"]
 
-    # 3. Newer v1.4.0 with .sha256 + SHA256SUMS.txt -> update_available=True + checksum surfaced via HTTP /api/updates
+    # 3. Newer v1.5.0 with .sha256 + SHA256SUMS.txt -> update_available=True + checksum surfaced via HTTP /api/updates
     def _v140(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
         if url.endswith("/releases/latest"):
             return httpx.Response(
                 200,
                 json={
-                    "tag_name": "v1.4.0",
-                    "html_url": "https://github.com/0denko/gphotos-to-synology/releases/tag/v1.4.0",
+                    "tag_name": "v1.5.0",
+                    "html_url": "https://github.com/0denko/gphotos-to-synology/releases/tag/v1.5.0",
                     "assets": [
                         {
                             "name": "gphotos-migrator-dsm7-x86_64.spk",
@@ -733,7 +733,7 @@ def test_t4_w6_release_update_check_non_downgrade_checksum_and_watchtower_workfl
             )
         if url.endswith((".sha256", "SHA256SUMS.txt")):
             return httpx.Response(200, text="a" * 64 + "  gphotos-migrator-dsm7-x86_64.spk\n")
-        return httpx.Response(200, json={"sha": "abcdef1234567890abcdef1234567890abcdef12", "commit": {"message": "v1.4.0", "committer": {"date": "2026-12-01T00:00:00Z"}}})
+        return httpx.Response(200, json={"sha": "abcdef1234567890abcdef1234567890abcdef12", "commit": {"message": "v1.5.0", "committer": {"date": "2026-12-01T00:00:00Z"}}})
 
     with make_github_mock_client(_v140) as c:
         st3 = updater.get_status(settings, force=True, http_client=c)
@@ -759,7 +759,7 @@ def test_t4_w6_release_update_check_non_downgrade_checksum_and_watchtower_workfl
         assert r_ok.status_code == 200
 
     # 4. Repo-level release readiness checks
-    assert gphotos_synology.__version__ == "1.3.4-0013"
+    assert gphotos_synology.__version__ == "1.4.0-0014"
     assert (REPO_ROOT / "uv.lock").is_file()
     workflow = (REPO_ROOT / ".github" / "workflows" / "docker-publish.yml").read_text(encoding="utf-8")
     assert "--locked" in workflow
