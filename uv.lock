@@ -512,7 +512,7 @@ wheels = [
 
 [[package]]
 name = "gphotos-to-synology"
-version = "1.3.4.0"
+version = "1.4.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },

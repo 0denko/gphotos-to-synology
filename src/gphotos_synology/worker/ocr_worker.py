@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
+import os
 import threading
 import time
 from collections import deque
@@ -38,6 +41,8 @@ class OcrRunSummary:
     empty: int = 0
     skipped: int = 0
     errors: int = 0
+    propagated_paths: int = 0
+    propagation_errors: int = 0
     stopped_early: bool = False
 
 
@@ -119,6 +124,114 @@ class OcrWorker:
             logger.warning("OCR Synology Photos API login unavailable (continuing with EXIF-only): %s", exc)
             return None
 
+    def _propagate_to_duplicate_paths(
+        self,
+        media_id: int,
+        canonical_rel: str,
+        *,
+        ocr_text: str,
+        ocr_tags: list[str],
+        synology_client: SynologyPhotosClient | None,
+        summary: OcrRunSummary,
+        canonical_stat: os.stat_result | None = None,
+    ) -> None:
+        """Propagate OCR metadata & Synology Photos tags to all duplicate paths in media_paths.
+
+        Skips re-writing EXIF when a duplicate path shares the same inode (hardlinked) as the
+        canonical file, while still refreshing media_paths size/mtime and syncing per-path
+        Synology Photos API items. Propagation errors are counted separately and never fail
+        the canonical OCR item.
+        """
+        all_paths = self.db.list_media_paths(media_id)
+        dup_rows = [p for p in all_paths if str(p["dest_rel_path"]) != canonical_rel]
+        if not dup_rows:
+            return
+
+        if canonical_stat is None:
+            canon_file = self.settings.photos_dir / canonical_rel
+            try:
+                if canon_file.is_file():
+                    canonical_stat = canon_file.stat()
+            except OSError:
+                canonical_stat = None
+
+        for p in dup_rows:
+            dup_rel = str(p["dest_rel_path"])
+            dup_file = self.settings.photos_dir / dup_rel
+            if not dup_file.is_file():
+                continue
+
+            dup_wrote_file = False
+            dup_wrote_api = False
+            dup_size: int | None = None
+            dup_mtime_ns: int | None = None
+
+            try:
+                dup_st = dup_file.stat()
+            except OSError as exc:
+                summary.propagation_errors += 1
+                logger.warning("OCR propagation stat failed for %s: %s", dup_rel, exc)
+                continue
+
+            is_hardlinked = (
+                canonical_stat is not None
+                and dup_st.st_dev == canonical_stat.st_dev
+                and dup_st.st_ino == canonical_stat.st_ino
+            )
+
+            if is_hardlinked:
+                # Hardlinked copy shares the canonical inode: EXIF/XMP already written once
+                dup_wrote_file = True
+                dup_size = dup_st.st_size
+                dup_mtime_ns = dup_st.st_mtime_ns
+            elif self.settings.ocr_write_exif:
+                try:
+                    write_ocr_metadata_to_file(
+                        dup_file,
+                        ocr_text=ocr_text,
+                        tags=ocr_tags if self.settings.ocr_auto_tag else [],
+                        exiftool_path=self.settings.exiftool_path,
+                    )
+                    dup_wrote_file = True
+                    post_st = dup_file.stat()
+                    dup_size = post_st.st_size
+                    dup_mtime_ns = post_st.st_mtime_ns
+                except PermissionError:
+                    logger.info(
+                        "OCR propagation EXIF write denied for %s (falling back to Synology Photos API)",
+                        dup_rel,
+                    )
+                except Exception as exc:
+                    logger.warning("OCR propagation EXIF write failed for %s: %s", dup_rel, exc)
+
+            if synology_client is not None:
+                try:
+                    dup_item_id = synology_client.resolve_item_id(dup_rel)
+                    if dup_item_id is not None:
+                        existing_api_desc = synology_client.get_item_description(dup_item_id)
+                        api_desc = merge_ocr_description(existing_api_desc, ocr_text)
+                        synology_client.update_item_description(dup_item_id, api_desc)
+                        if self.settings.ocr_auto_tag and ocr_tags:
+                            tag_ids = [
+                                synology_client.get_or_create_general_tag(t) for t in ocr_tags
+                            ]
+                            synology_client.add_tags_to_item(dup_item_id, tag_ids)
+                        dup_wrote_api = True
+                except Exception as exc:
+                    logger.warning("OCR propagation Synology API failed for %s: %s", dup_rel, exc)
+
+            record_only = not self.settings.ocr_write_exif and not self.settings.ocr_write_synology_api
+            if dup_wrote_file or dup_wrote_api or record_only:
+                self.db.update_media_path_after_ocr(
+                    dup_rel,
+                    file_size=dup_size,
+                    file_mtime_ns=dup_mtime_ns,
+                    mark_propagated=True,
+                )
+                summary.propagated_paths += 1
+            else:
+                summary.propagation_errors += 1
+
     def run(
         self,
         *,
@@ -131,18 +244,19 @@ class OcrWorker:
         """Process pending `media_items` until queue is drained, max_items reached, or stopped/paused."""
         summary = OcrRunSummary()
 
-        if self._backend is None:
+        stats_initial = self.db.get_ocr_stats()
+        total_pending_start = stats_initial["pending"]
+        has_backfill = bool(self.db.list_items_needing_ocr_propagation(limit=1))
+        if total_pending_start == 0 and not has_backfill:
+            return summary
+
+        if total_pending_start > 0 and self._backend is None:
             info = ocr_engine_info()
             if not info["available"]:
                 logger.info("OCR skipped: %s", info["reason"])
                 return summary
 
-        backend = self._get_backend()
-        stats_initial = self.db.get_ocr_stats()
-        total_pending_start = stats_initial["pending"]
-        if total_pending_start == 0:
-            return summary
-
+        backend = self._get_backend() if total_pending_start > 0 else None
         recent_times: deque[float] = deque(maxlen=40)
         synology_client = self._open_synology_client()
 
@@ -168,6 +282,8 @@ class OcrWorker:
                     "empty": summary.empty,
                     "skipped": summary.skipped,
                     "errors": summary.errors,
+                    "propagated_paths": summary.propagated_paths,
+                    "propagation_errors": summary.propagation_errors,
                     "rate_per_min": round(rate_per_sec * 60.0, 1),
                     "eta_seconds": eta_seconds,
                     "cpu_pct": round(cpu_pct, 1) if cpu_pct is not None else None,
@@ -324,9 +440,64 @@ class OcrWorker:
                         file_mtime_ns=new_mtime_ns,
                         synology_item_id=synology_item_id,
                     )
+                    if status in ("done", "api_only"):
+                        canon_st = None
+                        with contextlib.suppress(OSError):
+                            canon_st = media_path.stat()
+                        self._propagate_to_duplicate_paths(
+                            media_id,
+                            dest_rel,
+                            ocr_text=result.text,
+                            ocr_tags=result.tags,
+                            synology_client=synology_client,
+                            summary=summary,
+                            canonical_stat=canon_st,
+                        )
                     summary.processed += 1
                     recent_times.append(time.monotonic())
                     _emit(cpu_pct, throttled, media_path.name)
+
+            # Backfill pass: propagate already-OCR'd items (e.g. from before Issue #21)
+            # to any unpropagated duplicate paths in media_paths without re-running OCR.
+            while not summary.stopped_early:
+                if (stop_event is not None and stop_event.is_set()) or (
+                    pause_check is not None and pause_check()
+                ):
+                    summary.stopped_early = True
+                    break
+                backfill_rows = self.db.list_items_needing_ocr_propagation(limit=batch_size)
+                if not backfill_rows:
+                    break
+                progressed_any = False
+                for bf in backfill_rows:
+                    if (stop_event is not None and stop_event.is_set()) or (
+                        pause_check is not None and pause_check()
+                    ):
+                        summary.stopped_early = True
+                        break
+                    bf_id = int(bf["id"])
+                    bf_rel = str(bf["dest_rel_path"])
+                    bf_text = str(bf["ocr_text"] or "")
+                    try:
+                        bf_tags = json.loads(str(bf["ocr_tags"] or "[]"))
+                        if not isinstance(bf_tags, list):
+                            bf_tags = []
+                    except Exception:
+                        bf_tags = []
+                    before_prop = summary.propagated_paths
+                    before_err = summary.propagation_errors
+                    self._propagate_to_duplicate_paths(
+                        bf_id,
+                        bf_rel,
+                        ocr_text=bf_text,
+                        ocr_tags=[str(t) for t in bf_tags],
+                        synology_client=synology_client,
+                        summary=summary,
+                    )
+                    if summary.propagated_paths > before_prop or summary.propagation_errors > before_err:
+                        progressed_any = True
+                if not progressed_any:
+                    break
         finally:
             if synology_client is not None:
                 synology_client.close()

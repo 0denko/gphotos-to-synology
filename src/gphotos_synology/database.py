@@ -130,10 +130,26 @@ CREATE TABLE IF NOT EXISTS media_paths (
     media_id INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
     file_size INTEGER NOT NULL DEFAULT 0,
     file_mtime_ns INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    ocr_propagated_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_media_paths_media_id ON media_paths(media_id);
+
+CREATE TABLE IF NOT EXISTS dedup_audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    old_path TEXT NOT NULL DEFAULT '',
+    new_path TEXT NOT NULL DEFAULT '',
+    sha256 TEXT NOT NULL DEFAULT '',
+    bytes_reclaimed INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'ok',
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_dedup_audit_run_id ON dedup_audit_log(run_id);
 
 CREATE TABLE IF NOT EXISTS quality_upgrades (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -298,6 +314,15 @@ class StateDB:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_media_paths_media_id ON media_paths(media_id)"
             )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_dedup_audit_run_id ON dedup_audit_log(run_id)"
+            )
+            existing_mp_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(media_paths)").fetchall()
+            }
+            if "ocr_propagated_at" not in existing_mp_cols:
+                conn.execute("ALTER TABLE media_paths ADD COLUMN ocr_propagated_at TEXT")
             # Idempotently backfill media_paths from existing media_items rows
             conn.execute(
                 """
@@ -1688,6 +1713,91 @@ class StateDB:
                 f"UPDATE media_items SET {', '.join(sets)} WHERE id = ?",
                 params,
             )
+            # Keep canonical media_paths entry in sync so scanner skips it after EXIF write
+            canon = conn.execute(
+                "SELECT dest_rel_path, file_size, file_mtime_ns FROM media_items WHERE id = ?",
+                (media_id,),
+            ).fetchone()
+            if canon and canon["dest_rel_path"]:
+                self._upsert_media_path(
+                    conn,
+                    dest_rel_path=str(canon["dest_rel_path"]),
+                    media_id=media_id,
+                    file_size=int(canon["file_size"]),
+                    file_mtime_ns=int(canon["file_mtime_ns"]),
+                    created_at=now,
+                )
+                if ocr_status in ("done", "api_only"):
+                    conn.execute(
+                        "UPDATE media_paths SET ocr_propagated_at = ? WHERE dest_rel_path = ?",
+                        (now, str(canon["dest_rel_path"])),
+                    )
+
+    def list_media_paths(self, media_id: int) -> list[dict[str, Any]]:
+        """Return all recorded paths in media_paths for a given media_id."""
+        with self.transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT dest_rel_path, media_id, file_size, file_mtime_ns, created_at, ocr_propagated_at
+                FROM media_paths
+                WHERE media_id = ?
+                ORDER BY dest_rel_path ASC
+                """,
+                (media_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def update_media_path_after_ocr(
+        self,
+        dest_rel_path: str,
+        *,
+        file_size: int | None = None,
+        file_mtime_ns: int | None = None,
+        mark_propagated: bool = True,
+    ) -> None:
+        """Refresh size/mtime_ns and ocr_propagated_at on a media_paths row after OCR propagation."""
+        now = utc_now_iso()
+        sets: list[str] = []
+        params: list[Any] = []
+        if file_size is not None:
+            sets.append("file_size = ?")
+            params.append(file_size)
+        if file_mtime_ns is not None:
+            sets.append("file_mtime_ns = ?")
+            params.append(file_mtime_ns)
+        if mark_propagated:
+            sets.append("ocr_propagated_at = ?")
+            params.append(now)
+        if not sets:
+            return
+        params.append(dest_rel_path)
+        with self.transaction() as conn:
+            conn.execute(
+                f"UPDATE media_paths SET {', '.join(sets)} WHERE dest_rel_path = ?",
+                params,
+            )
+
+    def list_items_needing_ocr_propagation(self, limit: int = 200) -> list[dict[str, Any]]:
+        """Return already-OCR'd media_items with text that still have unpropagated duplicate media_paths."""
+        with self.transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT m.id, m.dest_rel_path, m.ocr_status, m.ocr_text, m.ocr_tags
+                FROM media_items m
+                WHERE m.ocr_status IN ('done', 'api_only')
+                  AND m.ocr_text != ''
+                  AND EXISTS (
+                      SELECT 1 FROM media_paths p
+                      WHERE p.media_id = m.id
+                        AND p.dest_rel_path != m.dest_rel_path
+                        AND p.ocr_propagated_at IS NULL
+                  )
+                ORDER BY m.id DESC
+                LIMIT ?
+                """,
+                (max(1, int(limit)),),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def reset_ocr_status(self, *, statuses: tuple[str, ...] = ("error",)) -> int:
         """Reset matching media_items back to ocr_status='pending' for re-processing."""
@@ -1704,6 +1814,13 @@ class StateDB:
                 WHERE ocr_status IN ({placeholders})
                 """,
                 targets,
+            )
+            conn.execute(
+                """
+                UPDATE media_paths
+                SET ocr_propagated_at = NULL
+                WHERE media_id IN (SELECT id FROM media_items WHERE ocr_status = 'pending')
+                """
             )
             return int(cur.rowcount or 0)
 
@@ -1734,4 +1851,163 @@ class StateDB:
                 "error": int(row["error"] or 0),
                 "with_text": int(row["with_text"] or 0),
             }
+
+    # ------------------------------------------------------------------
+    # Deduplicated end-state plan & audit log (Issue #22)
+    # ------------------------------------------------------------------
+    def list_all_media_with_paths(self) -> list[dict[str, Any]]:
+        """Return all media_items along with their associated media_paths entries."""
+        with self.transaction() as conn:
+            items = conn.execute(
+                """
+                SELECT id, original_sha256, final_sha256, dest_rel_path,
+                       file_size, file_mtime_ns, taken_at, origin
+                FROM media_items
+                ORDER BY id ASC
+                """
+            ).fetchall()
+            paths = conn.execute(
+                """
+                SELECT dest_rel_path, media_id, file_size, file_mtime_ns
+                FROM media_paths
+                ORDER BY dest_rel_path ASC
+                """
+            ).fetchall()
+            paths_by_id: dict[int, list[dict[str, Any]]] = {}
+            for p in paths:
+                mid = int(p["media_id"])
+                paths_by_id.setdefault(mid, []).append(dict(p))
+            result: list[dict[str, Any]] = []
+            for item in items:
+                d = dict(item)
+                mid = int(d["id"])
+                p_list = paths_by_id.get(mid, [])
+                # Ensure canonical dest_rel_path is always represented
+                canon_path = str(d["dest_rel_path"] or "")
+                if canon_path and not any(p["dest_rel_path"] == canon_path for p in p_list):
+                    p_list.insert(
+                        0,
+                        {
+                            "dest_rel_path": canon_path,
+                            "media_id": mid,
+                            "file_size": int(d["file_size"]),
+                            "file_mtime_ns": int(d["file_mtime_ns"]),
+                        },
+                    )
+                d["paths"] = p_list
+                result.append(d)
+            return result
+
+    def rehome_media_canonical_path(
+        self,
+        media_id: int,
+        new_rel_path: str,
+        *,
+        file_size: int,
+        file_mtime_ns: int,
+    ) -> None:
+        """Update media_items.dest_rel_path and ensure new_rel_path is recorded in media_paths."""
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                UPDATE media_items
+                SET dest_rel_path = ?, file_size = ?, file_mtime_ns = ?
+                WHERE id = ?
+                """,
+                (new_rel_path, file_size, file_mtime_ns, media_id),
+            )
+            self._upsert_media_path(
+                conn,
+                dest_rel_path=new_rel_path,
+                media_id=media_id,
+                file_size=file_size,
+                file_mtime_ns=file_mtime_ns,
+                created_at=now,
+            )
+
+    def upsert_media_path(
+        self,
+        *,
+        dest_rel_path: str,
+        media_id: int,
+        file_size: int,
+        file_mtime_ns: int,
+    ) -> None:
+        """Public wrapper to upsert a media_paths record."""
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            self._upsert_media_path(
+                conn,
+                dest_rel_path=dest_rel_path,
+                media_id=media_id,
+                file_size=file_size,
+                file_mtime_ns=file_mtime_ns,
+                created_at=now,
+            )
+
+    def delete_media_path(self, dest_rel_path: str) -> None:
+        """Remove a media_paths row when a duplicate copy has been deleted."""
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM media_paths WHERE dest_rel_path = ?", (dest_rel_path,))
+
+    def record_dedup_audit(
+        self,
+        *,
+        run_id: str,
+        action: str,
+        old_path: str = "",
+        new_path: str = "",
+        sha256: str = "",
+        bytes_reclaimed: int = 0,
+        status: str = "ok",
+        detail: str = "",
+    ) -> int:
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO dedup_audit_log (
+                    run_id, action, old_path, new_path, sha256,
+                    bytes_reclaimed, status, detail, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    action,
+                    old_path,
+                    new_path,
+                    sha256,
+                    int(bytes_reclaimed),
+                    status,
+                    detail[:500],
+                    now,
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def list_dedup_audit_log(
+        self,
+        *,
+        limit: int = 100,
+        run_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        with self.transaction() as conn:
+            if run_id:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM dedup_audit_log
+                    WHERE run_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (run_id, max(1, int(limit))),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM dedup_audit_log ORDER BY id DESC LIMIT ?",
+                    (max(1, int(limit)),),
+                ).fetchall()
+            return [dict(r) for r in rows]
 

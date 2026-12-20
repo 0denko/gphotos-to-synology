@@ -181,6 +181,17 @@ def classify_ocr_tags(
     return list(dict.fromkeys(tags))
 
 
+def _build_smoke_test_image_array() -> Any:
+    """Create a small synthetic white image with crisp black text for startup engine smoke-testing."""
+    import numpy as np
+    from PIL import ImageDraw
+
+    img = Image.new("RGB", (240, 64), color=(255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.text((16, 20), "TEST 12345", fill=(0, 0, 0))
+    return np.asarray(img)
+
+
 class RapidOcrEngine:
     """Lazy, thread-safe RapidOCR wrapper supporting English, Cyrillic, and Chinese on CPU."""
 
@@ -191,11 +202,40 @@ class RapidOcrEngine:
         *,
         languages: set[str] | None = None,
         models_dir: Path | None = None,
+        smoke_test_on_load: bool = True,
     ) -> None:
         self.languages = languages or {"en", "cyrillic", "zh"}
         self.models_dir = models_dir
+        self.smoke_test_on_load = smoke_test_on_load
         self._lock = threading.Lock()
         self._engines: list[tuple[str, Any]] | None = None
+        self._engine_errors: dict[str, str] = {}
+        self._logged_runtime_errors: set[str] = set()
+
+    def engine_health(self) -> dict[str, Any]:
+        """Return per-engine load/smoke-test health for UI diagnostics."""
+        return {
+            "loaded": [k for k, _ in (self._engines or [])],
+            "errors": dict(self._engine_errors),
+        }
+
+    def _smoke_test_engine(self, lang_key: str, engine: Any) -> bool:
+        """Run a fast synthetic smoke test so misconfigured models fail at load, not per-image."""
+        if not self.smoke_test_on_load:
+            return True
+        try:
+            arr = _build_smoke_test_image_array()
+            engine(arr)
+            return True
+        except Exception as exc:
+            msg = str(exc)
+            self._engine_errors[lang_key] = msg
+            logger.error(
+                "OCR engine '%s' failed startup smoke test and will be disabled: %s",
+                lang_key,
+                msg,
+            )
+            return False
 
     def _ensure_loaded(self) -> list[tuple[str, Any]]:
         if self._engines is not None:
@@ -208,32 +248,55 @@ class RapidOcrEngine:
             if not info["available"]:
                 raise RuntimeError(info["reason"])
 
+            import rapidocr as _rapidocr_mod
             from rapidocr import LangRec, RapidOCR
+
+            ocr_version_enum = getattr(_rapidocr_mod, "OCRVersion", None)
+            ppocr_v5 = getattr(ocr_version_enum, "PPOCRV5", None) if ocr_version_enum else None
 
             if self.models_dir is not None:
                 self.models_dir.mkdir(parents=True, exist_ok=True)
 
-            loaded: list[tuple[str, Any]] = []
+            specs: list[tuple[str, dict[str, Any]]] = []
             want_zh = "zh" in self.languages
             want_cyr = "cyrillic" in self.languages
             want_en = "en" in self.languages
 
             # PP-OCR CH model natively handles Chinese + English + digits in one pass
             if want_zh:
-                loaded.append(("zh", RapidOCR(params={"Rec.lang_type": LangRec.CH})))
+                specs.append(("zh", {"Rec.lang_type": LangRec.CH}))
             elif want_en and not want_cyr:
-                loaded.append(("en", RapidOCR(params={"Rec.lang_type": LangRec.EN})))
+                specs.append(("en", {"Rec.lang_type": LangRec.EN}))
 
-            # Cyrillic model handles Ukrainian/Russian/Belarusian + English
+            # Cyrillic model handles Ukrainian/Russian/Belarusian + English.
+            # Issue #24: eslav is supported by PP-OCRv5/v3 (NOT PP-OCRv6 small), so pin PPOCRV5.
             if want_cyr:
                 cyr_lang = getattr(LangRec, "ESLAV", None) or getattr(LangRec, "CYRILLIC", None)
                 if cyr_lang is not None:
-                    loaded.append(("cyrillic", RapidOCR(params={"Rec.lang_type": cyr_lang})))
-                elif not loaded:
-                    loaded.append(("default", RapidOCR()))
+                    cyr_params: dict[str, Any] = {"Rec.lang_type": cyr_lang}
+                    if ppocr_v5 is not None:
+                        cyr_params["Rec.ocr_version"] = ppocr_v5
+                    specs.append(("cyrillic", cyr_params))
+                elif not specs:
+                    specs.append(("default", {}))
+
+            if not specs:
+                specs.append(("default", {}))
+
+            loaded: list[tuple[str, Any]] = []
+            for lang_key, params in specs:
+                try:
+                    eng = RapidOCR(params=params) if params else RapidOCR()
+                except Exception as exc:
+                    self._engine_errors[lang_key] = str(exc)
+                    logger.error("Failed initializing OCR engine '%s': %s", lang_key, exc)
+                    continue
+                if self._smoke_test_engine(lang_key, eng):
+                    loaded.append((lang_key, eng))
 
             if not loaded:
-                loaded.append(("default", RapidOCR()))
+                err_summary = "; ".join(f"{k}: {v}" for k, v in self._engine_errors.items())
+                raise RuntimeError(f"All OCR engines failed initialization: {err_summary or 'unknown error'}")
 
             self._engines = loaded
             return self._engines
@@ -281,8 +344,24 @@ class RapidOcrEngine:
 
         best_lines: list[OcrLine] = []
         best_score = -1.0
-        for _lang_key, engine in engines:
-            raw = engine(img_arr)
+        succeeded = 0
+        last_exc: Exception | None = None
+
+        for lang_key, engine in engines:
+            try:
+                raw = engine(img_arr)
+            except Exception as exc:
+                last_exc = exc
+                self._engine_errors[lang_key] = str(exc)
+                if lang_key not in self._logged_runtime_errors:
+                    self._logged_runtime_errors.add(lang_key)
+                    logger.warning(
+                        "OCR engine '%s' raised during recognition (continuing with other engines): %s",
+                        lang_key,
+                        exc,
+                    )
+                continue
+            succeeded += 1
             lines = self._parse_rapidocr_output(raw)
             if not lines:
                 continue
@@ -292,6 +371,9 @@ class RapidOcrEngine:
             if score > best_score:
                 best_score = score
                 best_lines = lines
+
+        if succeeded == 0 and last_exc is not None:
+            raise last_exc
         return best_lines
 
 

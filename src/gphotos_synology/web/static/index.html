@@ -221,6 +221,59 @@
             <div class="muted center">No quarantined quality upgrades awaiting review.</div>
           </div>
         </div>
+
+        <div class="card" style="margin-top:16px;">
+          <div class="card-header">
+            <div>
+              <h2>Library Deduplication &amp; Space Reclaim (Dry-Run Plan)</h2>
+              <p class="muted">
+                Merge repeated album variants (verified union), re-home <code>date-unknown/</code>
+                copies, and atomically hardlink cross-album duplicates. Nothing moves or deletes
+                until you review the dry-run plan and approve execution.
+              </p>
+            </div>
+            <button id="btn-dedup-plan" class="btn btn-primary" type="button">
+              Analyze &amp; Build Dry-Run Plan
+            </button>
+          </div>
+
+          <div id="dedup-plan-box" class="hidden" style="margin-top:12px;">
+            <div id="dedup-plan-summary" class="muted" style="margin-bottom:10px;"></div>
+            <div class="table-wrap" style="margin-bottom:12px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Surviving Album Folder</th>
+                    <th>Variant Folders</th>
+                    <th>Unique Items</th>
+                    <th>Moves to Union</th>
+                    <th>Dups Removed</th>
+                    <th>Reclaimable</th>
+                  </tr>
+                </thead>
+                <tbody id="dedup-groups-tbody"></tbody>
+              </table>
+            </div>
+            <div class="banner banner-warn" style="margin-bottom:10px;display:block;">
+              <strong>Important caveats before executing:</strong>
+              <ul style="margin:6px 0 0 18px;padding:0;">
+                <li>In-place edits to a hardlinked photo affect all paths pointing to that file.</li>
+                <li>Duplicates on a single volume are not a backup — ensure you have an independent backup decision before reclaiming space.</li>
+                <li>Safety invariants: every destructive step is hash-verified, the last copy of any hash is never deleted, and every action is recorded in the audit log.</li>
+              </ul>
+            </div>
+            <div class="inline-actions" style="align-items:center;gap:12px;">
+              <label class="checkbox-label" style="margin:0;cursor:pointer;">
+                <input type="checkbox" id="chk-dedup-confirm" />
+                I have reviewed this dry-run plan (<code id="dedup-plan-hash">--</code>) and acknowledge the caveats above.
+              </label>
+              <button id="btn-dedup-execute" class="btn btn-danger" type="button" disabled>
+                Execute Approved Plan
+              </button>
+            </div>
+            <div id="dedup-exec-status" class="muted" style="margin-top:10px;"></div>
+          </div>
+        </div>
       </section>
 
       <!-- ALBUMS TAB -->
@@ -262,6 +315,27 @@
       <!-- SETTINGS TAB -->
       <section id="tab-settings" class="tab-panel">
         <form id="settings-form" class="settings-grid">
+          <!-- Appearance / Theme Card -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Appearance</h2>
+                <p class="muted">
+                  Match Synology DSM's native light theme by default, or switch to dark mode.
+                </p>
+              </div>
+            </div>
+            <div class="field">
+              <label for="ui-theme-select">Dashboard Theme</label>
+              <select id="ui-theme-select">
+                <option value="light">DSM Light (Default)</option>
+                <option value="dark">Dark</option>
+                <option value="system">Follow System</option>
+              </select>
+              <small class="hint">Saved automatically in this browser.</small>
+            </div>
+          </div>
+
           <!-- Google Drive Card -->
           <div class="card">
             <div class="card-header">

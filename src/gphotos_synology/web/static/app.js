@@ -25,12 +25,57 @@
   let isPaused = false;
   let toastTimer = null;
 
+  // Theme management (DSM Light default, Dark & Follow System persisted in localStorage)
+  const UI_THEME_KEY = "gphotos_ui_theme";
+  function applyUiTheme(mode) {
+    const clean = mode === "dark" || mode === "system" ? mode : "light";
+    let effective = clean;
+    if (clean === "system") {
+      try {
+        effective =
+          window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light";
+      } catch {
+        effective = "light";
+      }
+    }
+    if (document.documentElement) {
+      if (effective === "dark") {
+        document.documentElement.setAttribute("data-theme", "dark");
+      } else {
+        document.documentElement.removeAttribute("data-theme");
+      }
+    }
+    const sel = $("ui-theme-select");
+    if (sel && sel.value !== clean) {
+      sel.value = clean;
+    }
+  }
+  try {
+    applyUiTheme(window.localStorage ? window.localStorage.getItem(UI_THEME_KEY) || "light" : "light");
+  } catch {
+    applyUiTheme("light");
+  }
+  const themeSelectEl = $("ui-theme-select");
+  if (themeSelectEl) {
+    themeSelectEl.addEventListener("change", () => {
+      const val = themeSelectEl.value || "light";
+      try {
+        if (window.localStorage) window.localStorage.setItem(UI_THEME_KEY, val);
+      } catch {
+        // Ignore storage errors
+      }
+      applyUiTheme(val);
+    });
+  }
+
   let toastIsRetryHint = false;
 
   function showToast(message, isError = false, isRetryHint = false) {
     const el = $("toast");
     el.textContent = message;
-    el.style.borderColor = isError ? "#ef4444" : "#3b82f6";
+    el.style.borderLeftColor = isError ? "var(--danger)" : "var(--primary)";
     el.classList.remove("hidden");
     toastIsRetryHint = Boolean(isRetryHint);
     clearTimeout(toastTimer);
@@ -1356,6 +1401,118 @@
         await loadMobileTokens();
       } catch (err) {
         showToast(err.message, true);
+      }
+    });
+  }
+
+  // Library Deduplication & Space Reclaim (Issue #22)
+  let currentDedupPlanHash = "";
+  let dedupPollTimer = null;
+
+  function renderDedupPlan(plan) {
+    currentDedupPlanHash = plan.plan_hash || "";
+    const box = $("dedup-plan-box");
+    if (box) box.classList.remove("hidden");
+    const hashEl = $("dedup-plan-hash");
+    if (hashEl) hashEl.textContent = currentDedupPlanHash || "--";
+    const summaryEl = $("dedup-plan-summary");
+    if (summaryEl) {
+      summaryEl.innerHTML =
+        `<strong>${Number(plan.total_unique_media || 0).toLocaleString()}</strong> unique items across ` +
+        `<strong>${Number(plan.total_paths || 0).toLocaleString()}</strong> paths · ` +
+        `<strong>${Number(plan.total_moves_into_union || 0).toLocaleString()}</strong> union moves · ` +
+        `<strong>${Number(plan.total_variant_dups_to_remove || 0).toLocaleString()}</strong> variant duplicates · ` +
+        `<strong>${Number(plan.total_hardlinks_planned || 0).toLocaleString()}</strong> cross-album hardlinks · ` +
+        `<strong>${formatBytes(plan.total_bytes_reclaimable || 0)}</strong> reclaimable`;
+    }
+    const tbody = $("dedup-groups-tbody");
+    if (tbody) {
+      const groups = plan.album_merge_groups || [];
+      if (!groups.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="muted center">No duplicate album variant folders detected.</td></tr>';
+      } else {
+        tbody.innerHTML = groups
+          .slice(0, 50)
+          .map(
+            (g) => `
+          <tr>
+            <td><code>${escapeHtml(g.survivor_dir || "/")}</code></td>
+            <td>${(g.variant_dirs || []).length}</td>
+            <td>${Number(g.unique_hashes || 0).toLocaleString()}</td>
+            <td>${Number(g.moves_into_survivor || 0).toLocaleString()}</td>
+            <td>${Number(g.duplicates_to_remove || 0).toLocaleString()}</td>
+            <td>${formatBytes(g.bytes_reclaimable || 0)}</td>
+          </tr>`
+          )
+          .join("");
+      }
+    }
+    const chk = $("chk-dedup-confirm");
+    const execBtn = $("btn-dedup-execute");
+    if (chk) chk.checked = false;
+    if (execBtn) execBtn.disabled = true;
+  }
+
+  async function pollDedupStatus() {
+    try {
+      const { status } = await apiFetch("/api/dedup/status");
+      const statusEl = $("dedup-exec-status");
+      if (!statusEl || !status) return;
+      if (status.state === "running") {
+        statusEl.textContent = `Running (${status.phase || "working"}): ${status.done || 0}/${status.total || 0} · ${formatBytes(status.bytes_reclaimed || 0)} reclaimed...`;
+        dedupPollTimer = setTimeout(pollDedupStatus, 2500);
+      } else if (status.state === "completed") {
+        statusEl.textContent = `Completed (run ${status.run_id}): ${status.moves_completed || 0} merged, ${status.variant_dups_removed || 0} variant dups removed, ${status.variant_dirs_removed || 0} variant folders removed, ${status.hardlinks_created || 0} hardlinks created, ${formatBytes(status.bytes_reclaimed || 0)} reclaimed (${status.aborted_items || 0} aborted).`;
+        showToast(`Deduplication complete: ${formatBytes(status.bytes_reclaimed || 0)} reclaimed.`);
+        refreshDashboard(true);
+      } else if (status.state === "error") {
+        statusEl.textContent = `Deduplication error: ${status.error || "unknown"}`;
+        showToast(`Deduplication failed: ${status.error || "unknown"}`, true);
+      }
+    } catch {
+      // Ignore transient poll error
+    }
+  }
+
+  const dedupPlanBtn = $("btn-dedup-plan");
+  if (dedupPlanBtn) {
+    dedupPlanBtn.addEventListener("click", async () => {
+      dedupPlanBtn.disabled = true;
+      try {
+        const res = await apiFetch("/api/dedup/plan", { timeoutMs: 60000 });
+        renderDedupPlan(res.plan || {});
+        showToast("Dry-run deduplication plan ready for review.");
+      } catch (err) {
+        showToast(`Could not build dry-run plan: ${err.message}`, true);
+      } finally {
+        dedupPlanBtn.disabled = false;
+      }
+    });
+  }
+
+  const dedupConfirmChk = $("chk-dedup-confirm");
+  const dedupExecBtn = $("btn-dedup-execute");
+  if (dedupConfirmChk && dedupExecBtn) {
+    dedupConfirmChk.addEventListener("change", () => {
+      dedupExecBtn.disabled = !(dedupConfirmChk.checked && currentDedupPlanHash);
+    });
+    dedupExecBtn.addEventListener("click", async () => {
+      if (!dedupConfirmChk.checked || !currentDedupPlanHash) return;
+      dedupExecBtn.disabled = true;
+      try {
+        await apiFetch("/api/dedup/execute", {
+          method: "POST",
+          body: JSON.stringify({
+            plan_hash: currentDedupPlanHash,
+            confirm_backup_acknowledged: true,
+          }),
+        });
+        showToast("Approved deduplication plan started.");
+        if (dedupPollTimer) clearTimeout(dedupPollTimer);
+        pollDedupStatus();
+      } catch (err) {
+        showToast(`Could not start deduplication: ${err.message}`, true);
+        dedupExecBtn.disabled = false;
       }
     });
   }

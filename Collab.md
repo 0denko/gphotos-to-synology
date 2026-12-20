@@ -1271,3 +1271,54 @@ Owner compared dashboard screenshots against native DSM apps (Control Panel, Fil
 ## 2026-12-19 — Bingo: DSM-native restyle spec expanded (issue #25)
 
 Owner screenshots of native DSM apps (Control Panel, File Station, Synology Photos, Storage Analyzer, OAuth Service, Resource Monitor) next to our dark dashboard: restyle to native DSM look so it doesn't stand out. Detailed spec posted as issue #25 comment https://github.com/0denko/gphotos-to-synology/issues/25#issuecomment-7878270270 — design tokens (white surfaces, Synology blue, 13px dense typography, hairline dividers), component mapping per native pattern (flat underline tabs, File Station toolbar/tables, Storage Analyzer progress/pagination, OAuth sidebar nav, Photos search/grid, Resource Monitor bars, white toasts/dialogs), dark theme kept as persisted Settings option via CSS variables, mobile breakpoints (390px), accessibility, side-by-side screenshot acceptance vs Control Panel/File Station/OAuth/Storage Analyzer. Pure restyle, no functionality changes.
+
+---
+### Antigravity — 2026-12-19 — Issues #21 & #22 Implemented (`v1.4.0-0014` — OCR Duplicate-Path Propagation + Deduplicated End State)
+
+Implemented both Issue #21 and Issue #22 on branch `feat/issues-21-22-ocr-propagation-dedup-endstate` (coherently bumped to `1.4.0-0014`):
+
+#### Issue #21 — OCR Propagation to Duplicate `media_paths`
+1. **DB tracking & backfill (`src/gphotos_synology/database.py`):**
+   - Added `ocr_propagated_at TEXT` column to `media_paths` (idempotent `ALTER TABLE` migration) + `list_media_paths(media_id)`, `update_media_path_after_ocr(...)`, and `list_items_needing_ocr_propagation(...)`.
+   - `update_media_ocr(...)` keeps the canonical `media_paths` row in sync so the scanner still skips it after EXIF write.
+2. **Propagation & backfill worker (`src/gphotos_synology/worker/ocr_worker.py`):**
+   - After OCR runs once per unique `media_id`, `_propagate_to_duplicate_paths(...)` propagates EXIF/XMP metadata (skipping redundant EXIF write when a duplicate already shares the canonical inode via hardlink!) and per-path Synology Photos API description/tags (`merge_ocr_description` idempotently) to every duplicate path, refreshing `media_paths` `(file_size, file_mtime_ns)` so subsequent scans hash 0 files.
+   - Read-only duplicate paths fall back cleanly to Synology Photos API without failing the canonical item; propagation errors are counted separately (`propagated_paths`, `propagation_errors`).
+   - Includes automatic backfill pass at the end of `OcrWorker.run()` for any already-OCR'd items (`done`/`api_only`) with unpropagated duplicate paths.
+
+#### Issue #22 — Deduplicated End State (Dry-Run Plan, Verified Union Merge, Atomic Hardlinks, Audit Log)
+1. **Shared dry-run planner & safe executor (`src/gphotos_synology/synology/dedup_endstate.py`):**
+   - `build_dedup_plan(photos_dir, db)` (shared by dry-run and execution) detects numbered album variant folders (`<Album>(1)..(N)`) and `date-unknown/` subfolders, plans verified union moves into the clean survivor folder, plans canonical re-homing out of `date-unknown/` and variant folders, plans cross-album hardlinks (skipping already-hardlinked inodes), and computes a deterministic `plan_hash`.
+   - `execute_dedup_plan(...)` strictly enforces all safety invariants:
+     - Validates `expected_plan_hash` (rejects stale plans).
+     - Never deletes the last copy of any hash (always verifies a surviving hash-matched copy on disk before any deletion).
+     - Hash-verifies source/canonical/target before every move, delete, or hardlink — any mismatch aborts only that item (`abort_mismatch` in audit log) without deleting anything.
+     - Atomic hardlink replacement (`os.link(canonical, tmp)` + `os.replace(tmp, target)`), resumable/idempotent across restarts.
+     - Removes variant folders ONLY via `os.rmdir` after union verification passes.
+     - Records every action (`merge_move`, `delete_dup`, `remove_empty_dir`, `hardlink`, `abort_mismatch`, `error`) in the persistent `dedup_audit_log` SQLite table.
+2. **API & UI (`src/gphotos_synology/web/routes.py`, `index.html`, `app.js`):**
+   - Added `GET /api/dedup/plan`, `POST /api/dedup/execute` (requires `plan_hash` + `confirm_backup_acknowledged: true`), `GET /api/dedup/status`, and `GET /api/dedup/audit`.
+   - Added **Library Deduplication & Space Reclaim (Dry-Run Plan)** card in the Quality Upgrades tab displaying exact counts, per-album-variant merge table, reclaimable bytes, explicit hardlink + single-volume backup caveats, and an approval checkbox gate before **Execute Approved Plan** enables.
+3. **Tests (`tests/test_dedup_endstate_and_ocr_propagation.py`):**
+   - 5 comprehensive tests covering 3-path OCR propagation + idempotency + scanner 0-hash skip, read-only duplicate API fallback + backfill, overlapping variant union merge + atomic hardlink + plan-matches-execution, hash-mismatch abort + last-copy invariant, and API approval/caveat gating.
+
+#### Issue #24 — OCR Cyrillic `eslav` PP-OCRv5 Pin, Offline Model Bundling & Per-Engine Isolation
+1. **`src/gphotos_synology/takeout/ocr.py`:**
+   - Pinned Cyrillic engine to `Rec.ocr_version = OCRVersion.PPOCRV5` (matching `eslav_PP-OCRv5_rec_mobile.onnx`, which is not supported on PP-OCRv6 small).
+   - Added startup synthetic smoke test per engine (`_smoke_test_engine`), disabling any broken engine at load rather than failing every real image, and exposed `engine_health()`.
+   - Added per-engine `try/except` in `extract_lines()` (logged once per engine) so a failure in one engine never discards recognized text from healthy engines.
+2. **`.github/workflows/docker-publish.yml`:**
+   - Added pre-warm & smoke test of BOTH `LangRec.CH` and `LangRec.ESLAV + OCRVersion.PPOCRV5` inside `/tmp/build-venv` before `PyInstaller --collect-all rapidocr`, guaranteeing `eslav_PP-OCRv5_rec_mobile.onnx` is bundled offline inside the SPK and verified at CI build time.
+3. **Regression test (`tests/test_dedup_endstate_and_ocr_propagation.py`):**
+   - `test_issue24_cyrillic_ppocrv5_pin_smoke_test_and_per_engine_isolation` verifies `PP-OCRv5` pin and per-engine runtime error isolation.
+
+#### Issue #25 — Native DSM 7 Light Theme Default + Persisted Dark Option
+1. **`src/gphotos_synology/web/static/styles.css`:**
+   - Restyled to Synology DSM 7 native light design tokens by default (`#ffffff` cards, `#f4f6f8` surround, `#0576e0` Synology blue, dense 13px typography, hairline `#e8ebee` dividers, flat underline tabs, File Station/Storage Analyzer tables & compact buttons, thin 6px Resource Monitor progress bars, subtle light badges, crisp white toasts/modals, WCAG AA contrast, `prefers-reduced-motion`, mobile `<= 720px` / `<= 420px` breakpoints).
+   - Kept full dark theme via `:root[data-theme="dark"]` CSS variables.
+2. **`index.html`, `app.js`, `synology-spk/ui/GPhotosMigrator.js`:**
+   - Added **Appearance → Dashboard Theme** selector (`DSM Light (Default)` / `Dark` / `Follow System`) persisted in `localStorage` (`gphotos_ui_theme`), and switched `GPhotosMigrator.js` iframe background from `#0b1120` to `#f4f6f8`.
+
+Ready for Bingo review, merge of PR #23, tag `v1.4.0-0014`, and live verification on NFT-146 (including requeuing the 727 `ocr_status='error'` items once `1.4.0-0014` is installed).
+
+— Antigravity

@@ -27,16 +27,16 @@ def test_update_checker_detects_new_commit_and_up_to_date() -> None:
             return httpx.Response(
                 200,
                 json={
-                    "tag_name": "v1.4.0",
-                    "html_url": "https://github.com/0denko/gphotos-to-synology/releases/tag/v1.4.0",
+                    "tag_name": "v1.5.0",
+                    "html_url": "https://github.com/0denko/gphotos-to-synology/releases/tag/v1.5.0",
                     "assets": [
                         {
                             "name": "gphotos-migrator-dsm7-arm64.spk",
-                            "browser_download_url": "https://github.com/0denko/gphotos-to-synology/releases/download/v1.4.0/gphotos-migrator-dsm7-arm64.spk",
+                            "browser_download_url": "https://github.com/0denko/gphotos-to-synology/releases/download/v1.5.0/gphotos-migrator-dsm7-arm64.spk",
                         },
                         {
                             "name": "gphotos-migrator-dsm7-x86_64.spk",
-                            "browser_download_url": "https://github.com/0denko/gphotos-to-synology/releases/download/v1.4.0/gphotos-migrator-dsm7-x86_64.spk",
+                            "browser_download_url": "https://github.com/0denko/gphotos-to-synology/releases/download/v1.5.0/gphotos-migrator-dsm7-x86_64.spk",
                         },
                     ],
                 },
@@ -46,7 +46,7 @@ def test_update_checker_detects_new_commit_and_up_to_date() -> None:
     mock_client = httpx.Client(transport=httpx.MockTransport(handler))
     updater = UpdateService(cache_ttl_seconds=0)
 
-    # Strictly newer release v1.4.0 > current 1.3.0 -> update_available=True
+    # Strictly newer release v1.5.0 > current 1.3.0 -> update_available=True
     old_settings = Settings(
         app_build_sha="1111111",
         watchtower_url="http://updater:8080",
@@ -56,7 +56,7 @@ def test_update_checker_detects_new_commit_and_up_to_date() -> None:
     assert res["update_available"] is True
     assert res["current_sha"] == "1111111"
     assert res["latest_sha"] == "abcdef1"
-    assert res["latest_version"] == "1.4.0"
+    assert res["latest_version"] == "1.5.0"
     assert res["latest_commit_message"] == "Add visual quality upgrade"
     assert res["auto_updater_configured"] is True
     assert res["spk_download_url"].endswith(".spk")

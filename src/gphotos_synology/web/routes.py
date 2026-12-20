@@ -41,6 +41,12 @@ class SettingsUpdateRequest(BaseModel):
     updates: dict[str, Any]
 
 
+class DedupExecutePayload(BaseModel):
+    plan_hash: str
+    confirm_backup_acknowledged: bool = False
+    sync: bool = False
+
+
 class AuthSessionRequest(BaseModel):
     token: str
 
@@ -779,5 +785,123 @@ def create_api_router() -> APIRouter:
             raise HTTPException(status_code=404, detail="Mobile access link not found")
         app_ctx.db.log_event("INFO", "auth", f"Revoked personal mobile access link ({clean_id})")
         return {"ok": True, "id": clean_id}
+
+    # ------------------------------------------------------------------
+    # Deduplicated End-State Planner & Safe Executor (Issue #22)
+    # ------------------------------------------------------------------
+    import threading as _threading
+
+    from gphotos_synology.synology.dedup_endstate import build_dedup_plan, execute_dedup_plan
+
+    _dedup_lock = _threading.Lock()
+    _dedup_states: dict[str, dict[str, Any]] = {}
+
+    @router.get("/dedup/plan")
+    def get_dedup_plan(request: Request, profile: str | None = None) -> dict[str, Any]:
+        pctx = _profile_ctx(request, profile)
+        plan = build_dedup_plan(pctx.config_manager.settings.photos_dir, pctx.db)
+        return {"ok": True, "plan": plan.to_public_dict()}
+
+    @router.get("/dedup/status")
+    def get_dedup_status(request: Request, profile: str | None = None) -> dict[str, Any]:
+        pctx = _profile_ctx(request, profile)
+        with _dedup_lock:
+            st = dict(_dedup_states.get(pctx.profile.id, {"state": "idle"}))
+        return {"ok": True, "status": st}
+
+    @router.get("/dedup/audit")
+    def get_dedup_audit(
+        request: Request,
+        limit: int = 100,
+        run_id: str | None = None,
+        profile: str | None = None,
+    ) -> dict[str, Any]:
+        pctx = _profile_ctx(request, profile)
+        entries = pctx.db.list_dedup_audit_log(limit=min(max(1, limit), 500), run_id=run_id)
+        return {"ok": True, "entries": entries}
+
+    @router.post("/dedup/execute")
+    def start_dedup_execution(
+        request: Request,
+        payload: DedupExecutePayload,
+        profile: str | None = None,
+    ) -> dict[str, Any]:
+        pctx = _profile_ctx(request, profile)
+        if not payload.confirm_backup_acknowledged:
+            raise HTTPException(
+                status_code=400,
+                detail="You must review the dry-run plan and acknowledge the single-disk backup caveat before executing.",
+            )
+        clean_hash = (payload.plan_hash or "").strip()
+        if not clean_hash:
+            raise HTTPException(status_code=400, detail="plan_hash from dry-run plan is required.")
+
+        # Validate plan_hash synchronously before starting execution
+        fresh_plan = build_dedup_plan(pctx.config_manager.settings.photos_dir, pctx.db)
+        if fresh_plan.plan_hash != clean_hash:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Dry-run plan is stale (approved {clean_hash}, current {fresh_plan.plan_hash}). "
+                    "Please re-run Analyze & Build Dry-Run Plan."
+                ),
+            )
+
+        with _dedup_lock:
+            cur = _dedup_states.get(pctx.profile.id, {})
+            if cur.get("state") == "running":
+                raise HTTPException(status_code=409, detail="A deduplication run is already in progress.")
+            _dedup_states[pctx.profile.id] = {
+                "state": "running",
+                "plan_hash": clean_hash,
+                "phase": "starting",
+                "done": 0,
+                "total": len(fresh_plan.variant_actions) + len(fresh_plan.hardlink_actions),
+            }
+
+        def _on_prog(info: dict[str, Any]) -> None:
+            with _dedup_lock:
+                _dedup_states[pctx.profile.id] = dict(info)
+
+        def _run_job() -> dict[str, Any]:
+            try:
+                res = execute_dedup_plan(
+                    pctx.config_manager.settings.photos_dir,
+                    pctx.db,
+                    expected_plan_hash=clean_hash,
+                    on_progress=_on_prog,
+                )
+                res_dict = res.to_dict()
+                with _dedup_lock:
+                    _dedup_states[pctx.profile.id] = {"state": "completed", **res_dict}
+                pctx.db.log_event(
+                    "INFO",
+                    "dedup",
+                    (
+                        f"Deduplication run {res.run_id} finished: {res.moves_completed} merged, "
+                        f"{res.variant_dups_removed} variant dups removed, "
+                        f"{res.variant_dirs_removed} variant dirs removed, "
+                        f"{res.hardlinks_created} hardlinks created, "
+                        f"{res.bytes_reclaimed} bytes reclaimed, {res.aborted_items} aborted"
+                    ),
+                )
+                return res_dict
+            except Exception as exc:
+                with _dedup_lock:
+                    _dedup_states[pctx.profile.id] = {
+                        "state": "error",
+                        "plan_hash": clean_hash,
+                        "error": str(exc),
+                    }
+                pctx.db.log_event("ERROR", "dedup", f"Deduplication failed: {exc}")
+                raise
+
+        if payload.sync:
+            res_dict = _run_job()
+            return {"ok": True, "state": "completed", "result": res_dict}
+
+        t = _threading.Thread(target=_run_job, name=f"dedup-{pctx.profile.id}", daemon=True)
+        t.start()
+        return {"ok": True, "state": "running", "plan_hash": clean_hash}
 
     return router

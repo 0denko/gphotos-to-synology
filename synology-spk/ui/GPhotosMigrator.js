@@ -81,11 +81,11 @@ Ext.define("SYNO.SDS.GPhotosMigrator.AppWindow", {
         var framePanel = new Ext.Panel({
             border: false,
             layout: "fit",
-            bodyStyle: "background:#0b1120;overflow:hidden;",
+            bodyStyle: "background:#f4f6f8;overflow:hidden;",
             html:
                 '<iframe id="' + iframeId + '" ' +
                 'src="' + initialUrl + '" ' +
-                'style="width:100%;height:100%;border:0;display:block;background:#0b1120;" ' +
+                'style="width:100%;height:100%;border:0;display:block;background:#f4f6f8;" ' +
                 'allow="clipboard-write"></iframe>'
         });
 
