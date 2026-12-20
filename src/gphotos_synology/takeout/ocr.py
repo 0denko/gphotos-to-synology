@@ -253,6 +253,8 @@ class RapidOcrEngine:
 
             ocr_version_enum = getattr(_rapidocr_mod, "OCRVersion", None)
             ppocr_v5 = getattr(ocr_version_enum, "PPOCRV5", None) if ocr_version_enum else None
+            model_type_enum = getattr(_rapidocr_mod, "ModelType", None)
+            model_mobile = getattr(model_type_enum, "MOBILE", None) if model_type_enum else None
 
             if self.models_dir is not None:
                 self.models_dir.mkdir(parents=True, exist_ok=True)
@@ -276,6 +278,9 @@ class RapidOcrEngine:
                     cyr_params: dict[str, Any] = {"Rec.lang_type": cyr_lang}
                     if ppocr_v5 is not None:
                         cyr_params["Rec.ocr_version"] = ppocr_v5
+                    # eslav PP-OCRv5 only ships as mobile; default small is invalid
+                    if model_mobile is not None:
+                        cyr_params["Rec.model_type"] = model_mobile
                     specs.append(("cyrillic", cyr_params))
                 elif not specs:
                     specs.append(("default", {}))
