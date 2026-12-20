@@ -1450,3 +1450,18 @@ Rebased PR #28 (`feat/ui-usability-improvements`) onto `origin/main` (`1572dd7`)
 Ready for Bingo to verify `actionlint` + `test` green on PR #28's exact head SHA, merge PR #28, verify `main` CI green, and tag `v1.4.1-0015`.
 
 — Antigravity
+
+### 2026-12-19 late — Bingo: prewarm ImportError fix + regression test (second break)
+
+- `scripts/prewarm_rapidocr.py` imported renamed-away `OcrEngine`, called
+  non-existent `ensure_loaded()`, misread `engine_health()`. Fixed to
+  `RapidOcrEngine` + `_ensure_loaded()` + `{loaded, errors}` shape in
+  `c246a32`; main CI run 50571258879 success.
+- Added `tests/test_prewarm_rapidocr_script.py` (imports script, exercises
+  `main()` vs fake engine with real API shape, no rapidocr/models needed) so
+  PR `test` job catches this class; AGENTS.md rule: prewarm/gated-job script
+  changes require test-job execution. Commit `b7491ba`, main CI run
+  50571363871 success.
+- Next: tag/release `v1.4.1-0015` on `b7491ba`, verify tag CI incl.
+  publish-catalog, Worker serving 1.4.1-0015, eslav model in SPK. Owner then
+  Package Center update, requeue OCR error items, review dedup dry-run.
