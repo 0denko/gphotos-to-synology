@@ -19,6 +19,7 @@
         <div class="topbar-actions">
           <span id="version-badge" class="pill pill-muted">v1.0.0</span>
           <span id="worker-badge" class="pill pill-muted">Connecting...</span>
+          <button id="btn-theme-toggle" class="btn btn-secondary btn-icon-toggle" type="button" title="Switch Light / Dark theme" aria-label="Switch Light or Dark theme">Dark</button>
           <button id="btn-check-updates" class="btn btn-secondary" type="button">Check Updates</button>
           <button id="btn-scan" class="btn btn-primary" type="button">Scan &amp; Sync Now</button>
           <button id="btn-toggle-pause" class="btn btn-secondary" type="button">Pause</button>
@@ -87,17 +88,17 @@
         </button>
       </div>
 
-      <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="overview" type="button">Overview</button>
-        <button class="tab" data-tab="upgrades" type="button">
+      <nav class="tabs" role="tablist" aria-label="Dashboard sections">
+        <button class="tab active" data-tab="overview" role="tab" aria-selected="true" aria-controls="tab-overview" type="button">Overview</button>
+        <button class="tab" data-tab="upgrades" role="tab" aria-selected="false" aria-controls="tab-upgrades" type="button">
           Quality Upgrades <span id="upgrades-tab-badge" class="pill pill-muted hidden">0</span>
         </button>
-        <button class="tab" data-tab="albums" type="button">Albums</button>
-        <button class="tab" data-tab="settings" type="button">Settings &amp; Connections</button>
+        <button class="tab" data-tab="albums" role="tab" aria-selected="false" aria-controls="tab-albums" type="button">Albums</button>
+        <button class="tab" data-tab="settings" role="tab" aria-selected="false" aria-controls="tab-settings" type="button">Settings &amp; Connections</button>
       </nav>
 
       <!-- OVERVIEW TAB -->
-      <section id="tab-overview" class="tab-panel active">
+      <section id="tab-overview" class="tab-panel active" role="tabpanel">
         <div class="kpi-grid">
           <div class="card kpi">
             <div class="kpi-label">Photos &amp; Videos Migrated</div>
@@ -141,6 +142,22 @@
             <span id="telemetry-cpu" class="pill pill-muted">CPU: --</span>
             <span id="telemetry-workers" class="pill pill-muted hidden">Workers: --</span>
             <span id="telemetry-throttled" class="pill pill-warn hidden">Throttled (NAS Busy)</span>
+          </div>
+          <div id="ocr-overview-bar" class="ocr-overview-bar hidden">
+            <div class="ocr-overview-info">
+              <span class="ocr-overview-title">Offline OCR</span>
+              <span id="ocr-overview-summary" class="muted">--</span>
+              <span id="ocr-overview-errors" class="pill pill-err hidden">0 errors</span>
+              <span id="ocr-overview-engine-warn" class="pill pill-warn hidden"></span>
+            </div>
+            <div class="inline-actions" style="margin-top:0">
+              <button id="btn-overview-retry-ocr" class="btn btn-sm btn-secondary hidden" type="button">
+                Retry Failed OCR
+              </button>
+              <button id="btn-overview-toggle-ocr" class="btn btn-sm btn-secondary" type="button">
+                Pause OCR
+              </button>
+            </div>
           </div>
           <div class="progress-footer">
             <span id="progress-detail" class="muted">Idle</span>
@@ -187,8 +204,22 @@
 
           <div class="card">
             <div class="card-header">
-              <h2>Activity Log</h2>
-              <span class="muted">Auto-refreshing</span>
+              <div>
+                <h2>Activity Log</h2>
+                <span class="muted">Auto-refreshing</span>
+              </div>
+              <button id="btn-copy-logs" class="btn btn-sm btn-secondary" type="button" title="Copy visible logs to clipboard">
+                Copy Log
+              </button>
+            </div>
+            <div id="log-filter-bar" class="filter-toolbar">
+              <div class="filter-chips" role="group" aria-label="Filter activity log">
+                <button class="filter-chip active" data-log-filter="all" type="button">All</button>
+                <button class="filter-chip" data-log-filter="issues" type="button">Warnings &amp; Errors</button>
+                <button class="filter-chip" data-log-filter="ocr" type="button">OCR</button>
+                <button class="filter-chip" data-log-filter="dedup" type="button">Dedup</button>
+              </div>
+              <input id="log-search-input" class="filter-search" type="search" placeholder="Filter log messages…" aria-label="Filter log messages" />
             </div>
             <div id="logs-container" class="log-list"></div>
           </div>
@@ -196,7 +227,7 @@
       </section>
 
       <!-- QUALITY UPGRADES TAB -->
-      <section id="tab-upgrades" class="tab-panel">
+      <section id="tab-upgrades" class="tab-panel" role="tabpanel">
         <div class="card">
           <div class="card-header">
             <div>
@@ -238,9 +269,23 @@
           </div>
 
           <div id="dedup-plan-box" class="hidden" style="margin-top:12px;">
+            <div class="mini-kpi-grid">
+              <div class="mini-kpi">
+                <div class="kpi-label">Reclaimable Space</div>
+                <div id="dedup-kpi-reclaim" class="mini-kpi-value">0 B</div>
+              </div>
+              <div class="mini-kpi">
+                <div class="kpi-label">Variant Dups to Remove</div>
+                <div id="dedup-kpi-variants" class="mini-kpi-value">0</div>
+              </div>
+              <div class="mini-kpi">
+                <div class="kpi-label">Cross-Album Hardlinks</div>
+                <div id="dedup-kpi-hardlinks" class="mini-kpi-value">0</div>
+              </div>
+            </div>
             <div id="dedup-plan-summary" class="muted" style="margin-bottom:10px;"></div>
             <div class="table-wrap" style="margin-bottom:12px;">
-              <table>
+              <table class="responsive-table">
                 <thead>
                   <tr>
                     <th>Surviving Album Folder</th>
@@ -273,11 +318,41 @@
             </div>
             <div id="dedup-exec-status" class="muted" style="margin-top:10px;"></div>
           </div>
+
+          <details id="dedup-audit-details" class="advanced-section" style="margin-top:14px;">
+            <summary>Deduplication Audit Log</summary>
+            <div class="advanced-body">
+              <div class="inline-actions" style="margin-top:0;margin-bottom:10px;justify-content:space-between;align-items:center;">
+                <span class="muted">Recent hash-verified moves, hardlinks, deletions, and aborted mismatches.</span>
+                <button id="btn-dedup-audit-refresh" class="btn btn-sm btn-secondary" type="button">
+                  Refresh Audit Log
+                </button>
+              </div>
+              <div class="table-wrap">
+                <table class="responsive-table">
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Action</th>
+                      <th>Source</th>
+                      <th>Target</th>
+                      <th>Reclaimed</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dedup-audit-tbody">
+                    <tr>
+                      <td colspan="5" class="muted center">Open or refresh to load audit entries.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </details>
         </div>
       </section>
 
       <!-- ALBUMS TAB -->
-      <section id="tab-albums" class="tab-panel">
+      <section id="tab-albums" class="tab-panel" role="tabpanel">
         <div class="card">
           <div class="card-header">
             <div>
@@ -290,6 +365,15 @@
             <button id="btn-sync-albums-2" class="btn btn-primary" type="button">
               Sync Virtual Albums Now
             </button>
+          </div>
+          <div class="filter-toolbar">
+            <input id="albums-search-input" class="filter-search" type="search" placeholder="Search albums by name…" aria-label="Search albums" />
+            <select id="albums-filter-select" class="filter-select" aria-label="Filter albums by sync status">
+              <option value="all">All Albums</option>
+              <option value="pending">Pending Sync</option>
+              <option value="synced">Fully Synced</option>
+            </select>
+            <span id="albums-count-label" class="muted filter-count"></span>
           </div>
           <div class="table-wrap">
             <table class="responsive-table">
@@ -313,407 +397,461 @@
       </section>
 
       <!-- SETTINGS TAB -->
-      <section id="tab-settings" class="tab-panel">
-        <form id="settings-form" class="settings-grid">
-          <!-- Appearance / Theme Card -->
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2>Appearance</h2>
-                <p class="muted">
-                  Match Synology DSM's native light theme by default, or switch to dark mode.
-                </p>
+      <section id="tab-settings" class="tab-panel" role="tabpanel">
+        <div class="settings-layout">
+          <aside class="settings-nav" aria-label="Settings sections">
+            <a class="settings-nav-link active" href="#sec-appearance" data-sec="sec-appearance">Appearance</a>
+            <a class="settings-nav-link" href="#sec-gdrive" data-sec="sec-gdrive">Google Drive</a>
+            <a class="settings-nav-link" href="#sec-synology" data-sec="sec-synology">Synology API</a>
+            <a class="settings-nav-link" href="#sec-pipeline" data-sec="sec-pipeline">Pipeline &amp; Storage</a>
+            <a class="settings-nav-link" href="#sec-ocr" data-sec="sec-ocr">Offline OCR</a>
+            <a class="settings-nav-link" href="#sec-notifications" data-sec="sec-notifications">Notifications</a>
+            <a class="settings-nav-link" href="#sec-mobile" data-sec="sec-mobile">Mobile Access</a>
+          </aside>
+
+          <form id="settings-form" class="settings-grid">
+            <!-- Appearance / Theme Card -->
+            <div id="sec-appearance" class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Appearance</h2>
+                  <p class="muted">
+                    Match Synology DSM's native light theme by default, or switch to dark mode.
+                  </p>
+                </div>
+              </div>
+              <div class="field">
+                <label for="ui-theme-select">Dashboard Theme</label>
+                <select id="ui-theme-select">
+                  <option value="light">DSM Light (Default)</option>
+                  <option value="dark">Dark</option>
+                  <option value="system">Follow System</option>
+                </select>
+                <small class="hint">Saved automatically in this browser.</small>
               </div>
             </div>
-            <div class="field">
-              <label for="ui-theme-select">Dashboard Theme</label>
-              <select id="ui-theme-select">
-                <option value="light">DSM Light (Default)</option>
-                <option value="dark">Dark</option>
-                <option value="system">Follow System</option>
-              </select>
-              <small class="hint">Saved automatically in this browser.</small>
-            </div>
-          </div>
 
-          <!-- Google Drive Card -->
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2>Google Drive Automation</h2>
-                <p class="muted">
-                  Schedule incremental Google Photos Takeout exports to Google Drive, then connect
-                  once for continuous background polling.
-                </p>
+            <!-- Google Drive Card -->
+            <div id="sec-gdrive" class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Google Drive Automation</h2>
+                  <p class="muted">
+                    Schedule incremental Google Photos Takeout exports to Google Drive, then connect
+                    once for continuous background polling.
+                  </p>
+                </div>
+                <span id="gdrive-badge" class="pill pill-muted">Not Connected</span>
               </div>
-              <span id="gdrive-badge" class="pill pill-muted">Not Connected</span>
-            </div>
 
-            <div class="field">
-              <label for="google_client_id">Google OAuth Client ID</label>
-              <input id="google_client_id" name="google_client_id" type="text" placeholder="xxxx.apps.googleusercontent.com" />
-            </div>
-            <div class="field">
-              <label for="google_client_secret">Google OAuth Client Secret</label>
-              <input id="google_client_secret" name="google_client_secret" type="password" placeholder="GOCSPX-..." />
-            </div>
-            <div class="field">
-              <label for="google_redirect_uri">OAuth Redirect URI (optional override)</label>
-              <input id="google_redirect_uri" name="google_redirect_uri" type="text" placeholder="Auto-detected from current URL" />
+              <div class="field">
+                <label for="google_client_id">Google OAuth Client ID</label>
+                <input id="google_client_id" name="google_client_id" type="text" placeholder="xxxx.apps.googleusercontent.com" />
+              </div>
+              <div class="field">
+                <label for="google_client_secret">Google OAuth Client Secret</label>
+                <input id="google_client_secret" name="google_client_secret" type="password" placeholder="GOCSPX-..." />
+              </div>
+              <div class="field">
+                <label for="google_redirect_uri">OAuth Redirect URI (optional override)</label>
+                <input id="google_redirect_uri" name="google_redirect_uri" type="text" placeholder="Auto-detected from current URL" />
+                <div class="copy-hint-row">
+                  <small class="hint" style="margin:0;">
+                    Add <code id="computed-redirect-uri"></code> as an Authorized Redirect URI in Google Cloud Console.
+                  </small>
+                  <button id="btn-copy-redirect-uri" class="btn btn-sm btn-secondary" type="button">Copy URI</button>
+                </div>
+                <small class="hint">
+                  Google requires a <strong>domain name</strong> (open DSM via <strong>QuickConnect</strong>, e.g.
+                  <code>https://&lt;ip&gt;.&lt;id&gt;.direct.quickconnect.to:5001/webman/3rdparty/gphotos-migrator/oauth_callback.cgi</code>,
+                  or a DDNS domain — private LAN IPs like <code>192.168.x.x</code> are blocked by Google).
+                </small>
+                <div id="redirect-uri-ip-warning" class="banner banner-warn hidden" style="margin-top:8px;">
+                  <strong>Private IP Redirect URI detected:</strong> Google blocks OAuth callbacks to private LAN IP addresses
+                  (<code>device_id and device_name are required for private IP</code>). Open DSM via your
+                  <strong>Synology QuickConnect</strong> URL or a <strong>DDNS domain</strong> and connect Google Drive from there.
+                </div>
+              </div>
+
+              <div class="row-2">
+                <div class="field">
+                  <label for="gdrive_folder_name">Drive Folder Name</label>
+                  <input id="gdrive_folder_name" name="gdrive_folder_name" type="text" />
+                </div>
+                <div class="field">
+                  <label for="gdrive_post_action">After Verified Import</label>
+                  <select id="gdrive_post_action" name="gdrive_post_action">
+                    <option value="keep">Keep Archive in Drive (Read-Only Scope)</option>
+                    <option value="trash">Move Archive to Drive Trash (Requires Full Drive Scope)</option>
+                  </select>
+                  <small class="hint">
+                    Note: Moving archives to Trash requests full Google Drive scope on your next OAuth sign-in.
+                  </small>
+                </div>
+              </div>
+
+              <div class="inline-actions">
+                <button id="btn-gdrive-connect" class="btn btn-primary" type="button">
+                  Connect Google Drive
+                </button>
+                <button id="btn-gdrive-disconnect" class="btn btn-danger" type="button">
+                  Disconnect
+                </button>
+              </div>
               <small class="hint">
-                Add <code id="computed-redirect-uri"></code> as an Authorized Redirect URI in Google Cloud Console.
-                Google requires a <strong>domain name</strong> (open DSM via <strong>QuickConnect</strong>, e.g.
-                <code>https://&lt;ip&gt;.&lt;id&gt;.direct.quickconnect.to:5001/webman/3rdparty/gphotos-migrator/oauth_callback.cgi</code>,
-                or a DDNS domain — private LAN IPs like <code>192.168.x.x</code> are blocked by Google).
+                Disconnect removes the token from your NAS. To revoke Google's server-side grant, visit Google Account → Security → Third-party access.
               </small>
-              <div id="redirect-uri-ip-warning" class="banner banner-warn hidden" style="margin-top:8px;">
-                <strong>Private IP Redirect URI detected:</strong> Google blocks OAuth callbacks to private LAN IP addresses
-                (<code>device_id and device_name are required for private IP</code>). Open DSM via your
-                <strong>Synology QuickConnect</strong> URL or a <strong>DDNS domain</strong> and connect Google Drive from there.
-              </div>
             </div>
 
-            <div class="row-2">
-              <div class="field">
-                <label for="gdrive_folder_name">Drive Folder Name</label>
-                <input id="gdrive_folder_name" name="gdrive_folder_name" type="text" />
+            <!-- Synology DSM 7 API Card -->
+            <div id="sec-synology" class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Synology DSM 7 Photos API (Optional)</h2>
+                  <p class="muted">
+                    Direct folder import is always active. Enable this toggle to also create native
+                    virtual albums in Synology Photos without duplicating files.
+                  </p>
+                </div>
               </div>
-              <div class="field">
-                <label for="gdrive_post_action">After Verified Import</label>
-                <select id="gdrive_post_action" name="gdrive_post_action">
-                  <option value="keep">Keep Archive in Drive (Read-Only Scope)</option>
-                  <option value="trash">Move Archive to Drive Trash (Requires Full Drive Scope)</option>
-                </select>
-                <small class="hint">
-                  Note: Moving archives to Trash requests full Google Drive scope on your next OAuth sign-in.
-                </small>
-              </div>
-            </div>
 
-            <div class="inline-actions">
-              <button id="btn-gdrive-connect" class="btn btn-primary" type="button">
-                Connect Google Drive
-              </button>
-              <button id="btn-gdrive-disconnect" class="btn btn-danger" type="button">
-                Disconnect
-              </button>
-            </div>
-            <small class="hint">
-              Disconnect removes the token from your NAS. To revoke Google's server-side grant, visit Google Account → Security → Third-party access.
-            </small>
-          </div>
+              <label class="checkbox-row">
+                <input id="synology_api_enabled" name="synology_api_enabled" type="checkbox" />
+                <span>Enable Synology Photos virtual album sync</span>
+              </label>
 
-          <!-- Synology DSM 7 API Card -->
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2>Synology DSM 7 Photos API (Optional)</h2>
-                <p class="muted">
-                  Direct folder import is always active. Enable this toggle to also create native
-                  virtual albums in Synology Photos without duplicating files.
-                </p>
+              <div class="row-2">
+                <div class="field">
+                  <label for="synology_url">DSM URL</label>
+                  <input id="synology_url" name="synology_url" type="text" placeholder="https://127.0.0.1:5001" />
+                  <small class="hint">
+                    Changing the DSM URL clears any saved DSM password until you re-enter it.
+                  </small>
+                </div>
+                <div class="field">
+                  <label for="synology_space">Synology Photos Space</label>
+                  <select id="synology_space" name="synology_space">
+                    <option value="personal">Personal Space (/homes/&lt;user&gt;/Photos)</option>
+                    <option value="shared">Shared Space (/photo)</option>
+                  </select>
+                </div>
               </div>
-            </div>
 
-            <label class="checkbox-row">
-              <input id="synology_api_enabled" name="synology_api_enabled" type="checkbox" />
-              <span>Enable Synology Photos virtual album sync</span>
-            </label>
+              <div class="row-2">
+                <div class="field">
+                  <label for="synology_username">DSM Username</label>
+                  <input id="synology_username" name="synology_username" type="text" />
+                </div>
+                <div class="field">
+                  <label for="synology_password">DSM Password</label>
+                  <input id="synology_password" name="synology_password" type="password" />
+                </div>
+              </div>
 
-            <div class="row-2">
-              <div class="field">
-                <label for="synology_url">DSM URL</label>
-                <input id="synology_url" name="synology_url" type="text" placeholder="https://127.0.0.1:5001" />
-                <small class="hint">
-                  Changing the DSM URL clears any saved DSM password until you re-enter it.
-                </small>
-              </div>
-              <div class="field">
-                <label for="synology_space">Synology Photos Space</label>
-                <select id="synology_space" name="synology_space">
-                  <option value="personal">Personal Space (/homes/&lt;user&gt;/Photos)</option>
-                  <option value="shared">Shared Space (/photo)</option>
-                </select>
-              </div>
-            </div>
+              <label class="checkbox-row">
+                <input id="synology_verify_ssl" name="synology_verify_ssl" type="checkbox" />
+                <span>Verify HTTPS SSL certificate (recommended; uncheck only for self-signed DSM certs)</span>
+              </label>
 
-            <div class="row-2">
-              <div class="field">
-                <label for="synology_username">DSM Username</label>
-                <input id="synology_username" name="synology_username" type="text" />
-              </div>
-              <div class="field">
-                <label for="synology_password">DSM Password</label>
-                <input id="synology_password" name="synology_password" type="password" />
-              </div>
-            </div>
-
-            <label class="checkbox-row">
-              <input id="synology_verify_ssl" name="synology_verify_ssl" type="checkbox" />
-              <span>Verify HTTPS SSL certificate (recommended; uncheck only for self-signed DSM certs)</span>
-            </label>
-
-            <div class="inline-actions">
-              <button id="btn-test-synology" class="btn btn-secondary" type="button">
-                Test Synology Connection
-              </button>
-            </div>
-          </div>
-
-          <!-- Pipeline & Storage Card -->
-          <div class="card">
-            <div class="card-header">
-              <h2>Pipeline &amp; Organization</h2>
-            </div>
-
-            <div class="row-2">
-              <div class="field">
-                <label for="poll_interval_minutes">Background Poll Interval (minutes)</label>
-                <input id="poll_interval_minutes" name="poll_interval_minutes" type="number" min="1" max="10080" />
-              </div>
-              <div class="field">
-                <label for="min_free_disk_gb">Min Free NAS Disk Guard (GB)</label>
-                <input id="min_free_disk_gb" name="min_free_disk_gb" type="number" step="0.5" min="0.5" />
-              </div>
-            </div>
-
-            <div class="row-2">
-              <div class="field">
-                <label for="folder_template">Destination Folder Layout</label>
-                <select id="folder_template" name="folder_template">
-                  <option value="year_month">YYYY/MM (Recommended)</option>
-                  <option value="year_ym">YYYY/YYYY-MM</option>
-                  <option value="album">Albums/&lt;AlbumName&gt; (fallback YYYY/MM)</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="inbox_post_action">Local Inbox Archive Post-Action</label>
-                <select id="inbox_post_action" name="inbox_post_action">
-                  <option value="move_to_processed">Move to /data/inbox/processed</option>
-                  <option value="delete">Delete after verified import</option>
-                  <option value="keep">Keep in place</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="row-2">
-              <div class="field">
-                <label for="dedup_mode">Duplicate Detection Mode</label>
-                <select id="dedup_mode" name="dedup_mode">
-                  <option value="perceptual">Visual Perceptual + Pixel + SHA-256 (Recommended)</option>
-                  <option value="exact_and_pixels">Exact SHA-256 + Decoded Pixel Hash</option>
-                  <option value="strict_hash">Strict Exact File SHA-256 Only</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="duplicate_quality_policy">When Visual Duplicate Has Higher Quality</label>
-                <select id="duplicate_quality_policy" name="duplicate_quality_policy">
-                  <option value="auto_upgrade_quarantine">Auto-upgrade &amp; quarantine replaced copy (Recommended)</option>
-                  <option value="keep_existing">Always keep existing NAS copy</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="row-2">
-              <div class="field">
-                <label for="index_workers">NAS Library Indexer Workers</label>
-                <input id="index_workers" name="index_workers" type="number" min="1" max="4" step="1" />
-                <small class="hint">
-                  Default 2 (capped at 4). Workers run at low CPU priority (<code>nice +10</code>).
-                </small>
-              </div>
-              <div class="field">
-                <label for="index_throttle_cpu_pct">CPU Throttle Threshold (%)</label>
-                <input id="index_throttle_cpu_pct" name="index_throttle_cpu_pct" type="number" min="30" max="100" step="1" />
-                <small class="hint">
-                  Shed to 1 worker when system CPU (excluding disk I/O wait) reaches this % (default 90%).
-                </small>
-              </div>
-            </div>
-
-            <div class="row-2">
-              <div class="field">
-                <label for="index_yield_cpu_pct">CPU Hard-Yield Threshold (%)</label>
-                <input id="index_yield_cpu_pct" name="index_yield_cpu_pct" type="number" min="40" max="100" step="1" />
-                <small class="hint">
-                  Pause briefly between files when system CPU reaches this % (default 100%).
-                </small>
-              </div>
-              <div class="field"></div>
-            </div>
-
-            <label class="checkbox-row">
-              <input id="auto_index_existing_photos" name="auto_index_existing_photos" type="checkbox" />
-              <span>Auto-index existing Synology Photos before each migration run (prevents duplicating pre-existing NAS images)</span>
-            </label>
-            <label class="checkbox-row">
-              <input id="write_exif_metadata" name="write_exif_metadata" type="checkbox" />
-              <span>Repair EXIF/XMP/QuickTime dates &amp; GPS from Takeout JSON via ExifTool</span>
-            </label>
-            <label class="checkbox-row">
-              <input id="write_album_tags" name="write_album_tags" type="checkbox" />
-              <span>Write Google Photos album &amp; people names into XMP keyword tags</span>
-            </label>
-          </div>
-
-          <!-- Offline OCR & Auto-Tagging Card -->
-          <div class="card">
-            <div class="card-header">
-              <h2>Offline OCR &amp; Auto-Tagging (Synology Photos Search)</h2>
-              <span id="ocr-engine-status" class="pill pill-muted">Checking engine…</span>
-            </div>
-
-            <label class="checkbox-row">
-              <input id="ocr_enabled" name="ocr_enabled" type="checkbox" />
-              <span>Enable resumable background OCR on existing &amp; newly imported photos (appends <code>[OCR]</code> text to Description)</span>
-            </label>
-            <label class="checkbox-row">
-              <input id="ocr_auto_tag" name="ocr_auto_tag" type="checkbox" />
-              <span>Auto-attach clean mobile-app category tags (<code>has-text</code>, <code>receipt</code>, <code>document</code>, <code>screenshot</code>)</span>
-            </label>
-            <label class="checkbox-row">
-              <input id="ocr_write_exif" name="ocr_write_exif" type="checkbox" />
-              <span>Write OCR description &amp; tags into EXIF/XMP (falls back to Synology Photos API on read-only folders)</span>
-            </label>
-            <label class="checkbox-row">
-              <input id="ocr_write_synology_api" name="ocr_write_synology_api" type="checkbox" />
-              <span>Update Synology Photos API description &amp; General Tags for instant mobile/web search</span>
-            </label>
-
-            <div class="row-2">
-              <div class="field">
-                <label for="ocr_languages">OCR Languages</label>
-                <input id="ocr_languages" name="ocr_languages" type="text" placeholder="en,cyrillic,zh" />
-                <small class="hint">
-                  Comma-separated: <code>en</code> (English), <code>cyrillic</code> (Ukrainian/Russian), <code>zh</code> (Chinese).
-                </small>
-              </div>
-              <div class="field">
-                <label for="ocr_min_confidence">Min Confidence (0.10 – 0.99)</label>
-                <input id="ocr_min_confidence" name="ocr_min_confidence" type="number" min="0.1" max="0.99" step="0.05" />
-              </div>
-            </div>
-
-            <div class="row-2">
-              <div class="field">
-                <label for="ocr_throttle_cpu_pct">OCR CPU Throttle Threshold (%)</label>
-                <input id="ocr_throttle_cpu_pct" name="ocr_throttle_cpu_pct" type="number" min="30" max="100" step="1" />
-              </div>
-              <div class="field">
-                <label for="ocr_yield_cpu_pct">OCR CPU Hard-Yield Threshold (%)</label>
-                <input id="ocr_yield_cpu_pct" name="ocr_yield_cpu_pct" type="number" min="40" max="100" step="1" />
-              </div>
-            </div>
-
-            <div class="inline-actions">
-              <button id="btn-reset-ocr" class="btn btn-sm btn-secondary" type="button">
-                Retry Failed OCR Items
-              </button>
-            </div>
-          </div>
-
-          <!-- Notifications Card -->
-          <div class="card">
-            <div class="card-header">
-              <h2>Alerts &amp; Notifications</h2>
-            </div>
-
-            <div class="row-2">
-              <div class="field">
-                <label for="webhook_type">Webhook Provider</label>
-                <select id="webhook_type" name="webhook_type">
-                  <option value="generic">Generic JSON POST</option>
-                  <option value="ntfy">ntfy.sh / Self-hosted ntfy</option>
-                  <option value="discord">Discord Webhook</option>
-                  <option value="slack">Slack Incoming Webhook</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="webhook_url">Webhook URL</label>
-                <input id="webhook_url" name="webhook_url" type="url" placeholder="https://ntfy.sh/my-synology-photos" />
-              </div>
-            </div>
-
-            <div class="row-2">
-              <div class="field">
-                <label for="smtp_host">SMTP Host (optional)</label>
-                <input id="smtp_host" name="smtp_host" type="text" placeholder="smtp.gmail.com" />
-              </div>
-              <div class="field">
-                <label for="smtp_to">Recipient Email</label>
-                <input id="smtp_to" name="smtp_to" type="email" placeholder="you@example.com" />
-              </div>
-            </div>
-
-            <div class="inline-actions">
-              <button id="btn-test-notify" class="btn btn-secondary" type="button">
-                Send Test Notification
-              </button>
-              <button type="submit" class="btn btn-primary">Save All Settings</button>
-            </div>
-          </div>
-
-          <!-- Personal Mobile Access Link Card -->
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2>Personal Mobile Access Link</h2>
-                <p class="muted">
-                  Generate a private, revocable link to open this full-screen dashboard directly on your phone
-                  (e.g. Safari/Chrome → <strong>Add to Home Screen</strong>) without DSM desktop framing.
-                </p>
-              </div>
-            </div>
-
-            <div class="banner banner-warn" style="margin-bottom:12px;">
-              <div>
-                <strong>Treat this link like a password:</strong> anyone with the link can access the dashboard
-                as your DSM admin account. You can revoke any link below at any time.
-              </div>
-            </div>
-
-            <div class="row-2">
-              <div class="field">
-                <label for="mobile-token-label">Device Label (optional)</label>
-                <input id="mobile-token-label" type="text" maxlength="64" placeholder="e.g. My iPhone" />
-              </div>
-              <div class="field" style="display:flex;align-items:flex-end;">
-                <button id="btn-create-mobile-token" class="btn btn-primary" type="button" style="width:100%;">
-                  Generate Mobile Link
+              <div class="inline-actions">
+                <button id="btn-test-synology" class="btn btn-secondary" type="button">
+                  Test Synology Connection
                 </button>
               </div>
             </div>
 
-            <div id="mobile-token-created" class="discovered-box hidden">
-              <div class="kpi-label" style="margin-bottom:6px">Copy Now (Shown Once)</div>
-              <div class="field" style="margin-bottom:8px;">
-                <input id="mobile-token-url" type="text" readonly />
+            <!-- Pipeline & Storage Card -->
+            <div id="sec-pipeline" class="card">
+              <div class="card-header">
+                <h2>Pipeline &amp; Organization</h2>
               </div>
-              <div class="inline-actions" style="margin-top:0">
-                <button id="btn-copy-mobile-token" class="btn btn-sm btn-primary" type="button">Copy Link</button>
-                <span class="hint" style="margin:0;">Open on your phone, then tap Share → Add to Home Screen.</span>
+
+              <div class="row-2">
+                <div class="field">
+                  <label for="poll_interval_minutes">Background Poll Interval (minutes)</label>
+                  <input id="poll_interval_minutes" name="poll_interval_minutes" type="number" min="1" max="10080" />
+                </div>
+                <div class="field">
+                  <label for="min_free_disk_gb">Min Free NAS Disk Guard (GB)</label>
+                  <input id="min_free_disk_gb" name="min_free_disk_gb" type="number" step="0.5" min="0.5" />
+                </div>
+              </div>
+
+              <div class="row-2">
+                <div class="field">
+                  <label for="folder_template">Destination Folder Layout</label>
+                  <select id="folder_template" name="folder_template">
+                    <option value="year_month">YYYY/MM (Recommended)</option>
+                    <option value="year_ym">YYYY/YYYY-MM</option>
+                    <option value="album">Albums/&lt;AlbumName&gt; (fallback YYYY/MM)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="inbox_post_action">Local Inbox Archive Post-Action</label>
+                  <select id="inbox_post_action" name="inbox_post_action">
+                    <option value="move_to_processed">Move to /data/inbox/processed</option>
+                    <option value="delete">Delete after verified import</option>
+                    <option value="keep">Keep in place</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="row-2">
+                <div class="field">
+                  <label for="dedup_mode">Duplicate Detection Mode</label>
+                  <select id="dedup_mode" name="dedup_mode">
+                    <option value="perceptual">Visual Perceptual + Pixel + SHA-256 (Recommended)</option>
+                    <option value="exact_and_pixels">Exact SHA-256 + Decoded Pixel Hash</option>
+                    <option value="strict_hash">Strict Exact File SHA-256 Only</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="duplicate_quality_policy">When Visual Duplicate Has Higher Quality</label>
+                  <select id="duplicate_quality_policy" name="duplicate_quality_policy">
+                    <option value="auto_upgrade_quarantine">Auto-upgrade &amp; quarantine replaced copy (Recommended)</option>
+                    <option value="keep_existing">Always keep existing NAS copy</option>
+                  </select>
+                </div>
+              </div>
+
+              <label class="checkbox-row">
+                <input id="auto_index_existing_photos" name="auto_index_existing_photos" type="checkbox" />
+                <span>Auto-index existing Synology Photos before each migration run (prevents duplicating pre-existing NAS images)</span>
+              </label>
+              <label class="checkbox-row">
+                <input id="write_exif_metadata" name="write_exif_metadata" type="checkbox" />
+                <span>Repair EXIF/XMP/QuickTime dates &amp; GPS from Takeout JSON via ExifTool</span>
+              </label>
+              <label class="checkbox-row">
+                <input id="write_album_tags" name="write_album_tags" type="checkbox" />
+                <span>Write Google Photos album &amp; people names into XMP keyword tags</span>
+              </label>
+
+              <details class="advanced-section">
+                <summary>Advanced Indexer CPU &amp; Worker Tuning</summary>
+                <div class="advanced-body">
+                  <div class="row-2">
+                    <div class="field">
+                      <label for="index_workers">NAS Library Indexer Workers</label>
+                      <input id="index_workers" name="index_workers" type="number" min="1" max="4" step="1" />
+                      <small class="hint">
+                        Default 2 (capped at 4). Workers run at low CPU &amp; disk I/O priority.
+                      </small>
+                    </div>
+                    <div class="field">
+                      <label for="index_throttle_cpu_pct">CPU Throttle Threshold (%)</label>
+                      <input id="index_throttle_cpu_pct" name="index_throttle_cpu_pct" type="number" min="30" max="100" step="1" />
+                      <small class="hint">
+                        Shed to 1 worker when system CPU reaches this % (default 90%).
+                      </small>
+                    </div>
+                  </div>
+                  <div class="row-2">
+                    <div class="field">
+                      <label for="index_yield_cpu_pct">CPU Hard-Yield Threshold (%)</label>
+                      <input id="index_yield_cpu_pct" name="index_yield_cpu_pct" type="number" min="40" max="100" step="1" />
+                      <small class="hint">
+                        Pause briefly between files when system CPU reaches this % (default 100%).
+                      </small>
+                    </div>
+                    <div class="field"></div>
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <!-- Offline OCR & Auto-Tagging Card -->
+            <div id="sec-ocr" class="card">
+              <div class="card-header">
+                <h2>Offline OCR &amp; Auto-Tagging (Synology Photos Search)</h2>
+                <span id="ocr-engine-status" class="pill pill-muted">Checking engine…</span>
+              </div>
+
+              <label class="checkbox-row">
+                <input id="ocr_enabled" name="ocr_enabled" type="checkbox" />
+                <span>Enable resumable background OCR on existing &amp; newly imported photos (appends <code>[OCR]</code> text to Description)</span>
+              </label>
+              <label class="checkbox-row">
+                <input id="ocr_auto_tag" name="ocr_auto_tag" type="checkbox" />
+                <span>Auto-attach clean mobile-app category tags (<code>has-text</code>, <code>receipt</code>, <code>document</code>, <code>screenshot</code>)</span>
+              </label>
+              <label class="checkbox-row">
+                <input id="ocr_write_exif" name="ocr_write_exif" type="checkbox" />
+                <span>Write OCR description &amp; tags into EXIF/XMP (falls back to Synology Photos API on read-only folders)</span>
+              </label>
+              <label class="checkbox-row">
+                <input id="ocr_write_synology_api" name="ocr_write_synology_api" type="checkbox" />
+                <span>Update Synology Photos API description &amp; General Tags for instant mobile/web search</span>
+              </label>
+
+              <div class="field">
+                <label>OCR Languages</label>
+                <div id="ocr-lang-pills" class="lang-pill-group" role="group" aria-label="OCR Languages">
+                  <label class="lang-pill">
+                    <input type="checkbox" data-ocr-lang="en" />
+                    <span>English (en)</span>
+                  </label>
+                  <label class="lang-pill">
+                    <input type="checkbox" data-ocr-lang="cyrillic" />
+                    <span>Cyrillic — Ukrainian / Russian</span>
+                  </label>
+                  <label class="lang-pill">
+                    <input type="checkbox" data-ocr-lang="zh" />
+                    <span>Chinese (zh)</span>
+                  </label>
+                </div>
+                <input id="ocr_languages" name="ocr_languages" type="hidden" value="en,cyrillic,zh" />
+                <small class="hint">
+                  Newest photos are scanned first so recent documents become searchable within minutes.
+                </small>
+              </div>
+
+              <details class="advanced-section">
+                <summary>Advanced OCR Confidence &amp; CPU Tuning</summary>
+                <div class="advanced-body">
+                  <div class="row-2">
+                    <div class="field">
+                      <label for="ocr_min_confidence">Min Confidence (0.10 – 0.99)</label>
+                      <input id="ocr_min_confidence" name="ocr_min_confidence" type="number" min="0.1" max="0.99" step="0.05" />
+                    </div>
+                    <div class="field">
+                      <label for="ocr_throttle_cpu_pct">OCR CPU Throttle Threshold (%)</label>
+                      <input id="ocr_throttle_cpu_pct" name="ocr_throttle_cpu_pct" type="number" min="30" max="100" step="1" />
+                    </div>
+                  </div>
+                  <div class="row-2">
+                    <div class="field">
+                      <label for="ocr_yield_cpu_pct">OCR CPU Hard-Yield Threshold (%)</label>
+                      <input id="ocr_yield_cpu_pct" name="ocr_yield_cpu_pct" type="number" min="40" max="100" step="1" />
+                    </div>
+                    <div class="field"></div>
+                  </div>
+                </div>
+              </details>
+
+              <div class="inline-actions">
+                <button id="btn-reset-ocr" class="btn btn-sm btn-secondary" type="button">
+                  Retry Failed OCR Items
+                </button>
               </div>
             </div>
 
-            <div class="table-wrap" style="margin-top:12px">
-              <table class="responsive-table">
-                <thead>
-                  <tr>
-                    <th>Device</th>
-                    <th>Created</th>
-                    <th>Last Used</th>
-                    <th>Action</th>
-                  </tr>
-                </thead>
-                <tbody id="mobile-tokens-tbody">
-                  <tr>
-                    <td colspan="4" class="muted center">No personal mobile links generated.</td>
-                  </tr>
-                </tbody>
-              </table>
+            <!-- Notifications Card -->
+            <div id="sec-notifications" class="card">
+              <div class="card-header">
+                <h2>Alerts &amp; Notifications</h2>
+              </div>
+
+              <div class="row-2">
+                <div class="field">
+                  <label for="webhook_type">Webhook Provider</label>
+                  <select id="webhook_type" name="webhook_type">
+                    <option value="generic">Generic JSON POST</option>
+                    <option value="ntfy">ntfy.sh / Self-hosted ntfy</option>
+                    <option value="discord">Discord Webhook</option>
+                    <option value="slack">Slack Incoming Webhook</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="webhook_url">Webhook URL</label>
+                  <input id="webhook_url" name="webhook_url" type="url" placeholder="https://ntfy.sh/my-synology-photos" />
+                </div>
+              </div>
+
+              <details class="advanced-section">
+                <summary>Optional Email (SMTP) Alerts</summary>
+                <div class="advanced-body">
+                  <div class="row-2">
+                    <div class="field">
+                      <label for="smtp_host">SMTP Host (optional)</label>
+                      <input id="smtp_host" name="smtp_host" type="text" placeholder="smtp.gmail.com" />
+                    </div>
+                    <div class="field">
+                      <label for="smtp_to">Recipient Email</label>
+                      <input id="smtp_to" name="smtp_to" type="email" placeholder="you@example.com" />
+                    </div>
+                  </div>
+                </div>
+              </details>
+
+              <div class="inline-actions">
+                <button id="btn-test-notify" class="btn btn-secondary" type="button">
+                  Send Test Notification
+                </button>
+                <button id="btn-save-settings" type="submit" class="btn btn-primary">Save All Settings</button>
+              </div>
             </div>
+
+            <!-- Personal Mobile Access Link Card -->
+            <div id="sec-mobile" class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Personal Mobile Access Link</h2>
+                  <p class="muted">
+                    Generate a private, revocable link to open this full-screen dashboard directly on your phone
+                    (e.g. Safari/Chrome → <strong>Add to Home Screen</strong>) without DSM desktop framing.
+                  </p>
+                </div>
+              </div>
+
+              <div class="banner banner-warn" style="margin-bottom:12px;">
+                <div>
+                  <strong>Treat this link like a password:</strong> anyone with the link can access the dashboard
+                  as your DSM admin account. You can revoke any link below at any time.
+                </div>
+              </div>
+
+              <div class="row-2">
+                <div class="field">
+                  <label for="mobile-token-label">Device Label (optional)</label>
+                  <input id="mobile-token-label" type="text" maxlength="64" placeholder="e.g. My iPhone" />
+                </div>
+                <div class="field" style="display:flex;align-items:flex-end;">
+                  <button id="btn-create-mobile-token" class="btn btn-primary" type="button" style="width:100%;">
+                    Generate Mobile Link
+                  </button>
+                </div>
+              </div>
+
+              <div id="mobile-token-created" class="discovered-box hidden">
+                <div class="kpi-label" style="margin-bottom:6px">Copy Now (Shown Once)</div>
+                <div class="field" style="margin-bottom:8px;">
+                  <input id="mobile-token-url" type="text" readonly />
+                </div>
+                <div class="inline-actions" style="margin-top:0">
+                  <button id="btn-copy-mobile-token" class="btn btn-sm btn-primary" type="button">Copy Link</button>
+                  <span class="hint" style="margin:0;">Open on your phone, then tap Share → Add to Home Screen.</span>
+                </div>
+              </div>
+
+              <div class="table-wrap" style="margin-top:12px">
+                <table class="responsive-table">
+                  <thead>
+                    <tr>
+                      <th>Device</th>
+                      <th>Created</th>
+                      <th>Last Used</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="mobile-tokens-tbody">
+                    <tr>
+                      <td colspan="4" class="muted center">No personal mobile links generated.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </form>
+        </div>
+
+        <div id="settings-dirty-bar" class="sticky-save-bar hidden" role="region" aria-label="Unsaved settings">
+          <span class="sticky-save-text">You have unsaved settings changes.</span>
+          <div class="inline-actions" style="margin-top:0">
+            <button id="btn-discard-settings" class="btn btn-sm btn-secondary" type="button">Discard</button>
+            <button id="btn-save-settings-sticky" class="btn btn-sm btn-primary" type="button">Save All Settings</button>
           </div>
-        </form>
+        </div>
       </section>
     </div>
 

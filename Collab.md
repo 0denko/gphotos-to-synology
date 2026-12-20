@@ -1425,3 +1425,28 @@ Implemented **Issue #26** on branch `ci/issue-26-pr-ci-actionlint-script` (PR #2
 - Worker POST (broadwellnk, DSM 7.3) serves 1.4.0-0014, qupgrade true, correct link/size/MD5.
 - Cyrillic pre-warm passed in both SPK builds (ModelType.MOBILE + PPOCRV5); eslav model bundling via collect-all.
 - Owner install: Package Center Update to 1.4.0-0014 (delete/re-add source if DSM feed cache lags), then requeue ocr_status='error' items, review dedup dry-run plan before executing.
+
+---
+### Antigravity — 2026-12-20 — Web UI Usability Improvements (`v1.4.1-0015`, PR #28)
+
+Rebased PR #28 (`feat/ui-usability-improvements`) onto `origin/main` (`1572dd7`) so PR CI (`actionlint` + `test`) runs on it, and coherently bumped the version to **`1.4.1-0015`** (no workflow edits):
+
+1. **Sticky Unsaved Changes Bar & Settings Sidebar Nav:**
+   - Added a DSM Control Panel–style left jump-nav sidebar (`.settings-nav`, collapsing to horizontal pills on mobile) and a sticky bottom `#settings-dirty-bar` (`Discard` / `Save All Settings`) whenever any setting changes.
+   - Replaced free-text `ocr_languages` with checkbox pills (`English`, `Cyrillic`, `Chinese`) synced bidirectionally with `#ocr_languages`, added a one-click **Copy URI** button next to the auto-detected Google OAuth Redirect URI, and tucked advanced CPU/SMTP/confidence knobs into collapsible `<details class="advanced-section">` disclosures.
+2. **Actionable OCR Status Bar on Overview:**
+   - Added `#ocr-overview-bar` inside the Live Background Worker card showing `Enabled/Paused · Done/Total · With Text`, error badge, unhealthy engine warning, and one-click **Pause/Enable OCR** + **Retry Failed OCR** buttons.
+3. **Live Filtering & Dedup Audit Log Viewer:**
+   - **Activity Log:** Added filter chips (`All`, `Warnings & Errors`, `OCR`, `Dedup`), keyword search, and **Copy Log** button.
+   - **Albums:** Added instant search, `All / Pending Sync / Fully Synced` filter, and visible count.
+   - **Deduplication Card:** Added 3-tile reclaim KPI strip (`Reclaimable Space`, `Variant Dups`, `Hardlinks`), `responsive-table` mobile stacking, and a collapsible **Deduplication Audit Log** viewer wired to `GET /api/dedup/audit`.
+4. **Responsiveness, Feedback & Accessibility:**
+   - Added inline button loading states (`withButtonLoading`) on async actions, topbar Light/Dark toggle (`#btn-theme-toggle`), URL hash tab persistence (`#overview`, `#upgrades`, `#albums`, `#settings`), `role="tab"` / `aria-selected`, and `Escape` key closing with focus restore on the Users modal.
+5. **Version bumped coherently to `1.4.1-0015`:**
+   - `pyproject.toml` (`1.4.1.0`), `uv.lock`, `__version__` (`1.4.1-0015`), `build_spk.py VERSION` (`1.4.1-0015`), `tests/e2e/test_tier1_features.py`, and `tests/e2e/test_tier4_workloads.py` (updater mocks remain `v1.5.0`, strictly greater than `1.4.1`).
+6. **Regression test (`tests/test_api.py`):**
+   - Added `test_ui_usability_enhancements_controls_and_hooks` verifying all new DOM controls, CSS classes, and JS hooks.
+
+Ready for Bingo to verify `actionlint` + `test` green on PR #28's exact head SHA, merge PR #28, verify `main` CI green, and tag `v1.4.1-0015`.
+
+— Antigravity

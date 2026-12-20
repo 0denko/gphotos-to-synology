@@ -27,6 +27,7 @@
 
   // Theme management (DSM Light default, Dark & Follow System persisted in localStorage)
   const UI_THEME_KEY = "gphotos_ui_theme";
+  let currentEffectiveTheme = "light";
   function applyUiTheme(mode) {
     const clean = mode === "dark" || mode === "system" ? mode : "light";
     let effective = clean;
@@ -40,6 +41,7 @@
         effective = "light";
       }
     }
+    currentEffectiveTheme = effective;
     if (document.documentElement) {
       if (effective === "dark") {
         document.documentElement.setAttribute("data-theme", "dark");
@@ -50,6 +52,11 @@
     const sel = $("ui-theme-select");
     if (sel && sel.value !== clean) {
       sel.value = clean;
+    }
+    const toggleBtn = $("btn-theme-toggle");
+    if (toggleBtn) {
+      toggleBtn.textContent = effective === "dark" ? "Light" : "Dark";
+      toggleBtn.title = effective === "dark" ? "Switch to DSM Light theme" : "Switch to Dark theme";
     }
   }
   try {
@@ -68,6 +75,33 @@
       }
       applyUiTheme(val);
     });
+  }
+  const themeToggleBtn = $("btn-theme-toggle");
+  if (themeToggleBtn) {
+    themeToggleBtn.addEventListener("click", () => {
+      const next = currentEffectiveTheme === "dark" ? "light" : "dark";
+      try {
+        if (window.localStorage) window.localStorage.setItem(UI_THEME_KEY, next);
+      } catch {
+        // Ignore storage errors
+      }
+      applyUiTheme(next);
+    });
+  }
+
+  async function withButtonLoading(btn, loadingText, fn) {
+    if (!btn) return fn();
+    const prevText = btn.textContent;
+    btn.disabled = true;
+    btn.classList.add("is-loading");
+    if (loadingText) btn.textContent = loadingText;
+    try {
+      return await fn();
+    } finally {
+      btn.disabled = false;
+      btn.classList.remove("is-loading");
+      btn.textContent = prevText;
+    }
   }
 
   let toastIsRetryHint = false;
@@ -336,15 +370,44 @@
     throw lastErr || new Error("Request failed");
   }
 
-  // Tab switching
-  document.querySelectorAll(".tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
-      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
-      btn.classList.add("active");
-      $(`tab-${btn.dataset.tab}`).classList.add("active");
+  // Tab switching with aria-selected + URL hash persistence
+  const VALID_TABS = new Set(["overview", "upgrades", "albums", "settings"]);
+  function activateTab(tabName, updateHash = true) {
+    const clean = VALID_TABS.has(tabName) ? tabName : "overview";
+    document.querySelectorAll(".tab").forEach((t) => {
+      const active = t.dataset.tab === clean;
+      t.classList.toggle("active", active);
+      if (typeof t.setAttribute === "function") {
+        t.setAttribute("aria-selected", active ? "true" : "false");
+      }
     });
+    document.querySelectorAll(".tab-panel").forEach((p) => {
+      p.classList.toggle("active", p.id === `tab-${clean}`);
+    });
+    if (updateHash) {
+      try {
+        if (window.history && typeof window.history.replaceState === "function") {
+          const url = `${window.location.pathname}${window.location.search}#${clean}`;
+          window.history.replaceState(null, "", url);
+        }
+      } catch {
+        // Ignore in non-browser harnesses
+      }
+    }
+  }
+
+  document.querySelectorAll(".tab").forEach((btn) => {
+    btn.addEventListener("click", () => activateTab(btn.dataset.tab, true));
   });
+
+  try {
+    const initialHash = String((window.location && window.location.hash) || "").replace(/^#/, "");
+    if (VALID_TABS.has(initialHash)) {
+      activateTab(initialHash, false);
+    }
+  } catch {
+    // Ignore hash read errors
+  }
 
   function renderStatus(data) {
     const { progress, stats, disk } = data;
@@ -504,9 +567,10 @@
     upBadge.className = "pill " + (qCount > 0 ? "pill-warn" : "pill-muted");
     upBadge.classList.toggle("hidden", qCount === 0);
 
-    // Offline OCR status pill & engine availability badge
+    // Offline OCR status pill, actionable overview bar, & engine availability badge
     const ocrStats = stats.ocr || null;
     const ocrPill = $("ocr-status-pill");
+    const ocrEnabledFlag = Boolean(data.ocr_enabled ?? ($("ocr_enabled") && $("ocr_enabled").checked));
     if (ocrPill && ocrStats && ocrStats.total > 0) {
       const done = (ocrStats.done || 0) + (ocrStats.api_only || 0) + (ocrStats.empty || 0) + (ocrStats.skipped || 0);
       ocrPill.textContent = `OCR: ${done.toLocaleString()}/${ocrStats.total.toLocaleString()} (${(ocrStats.with_text || 0).toLocaleString()} text)`;
@@ -521,6 +585,47 @@
       ocrEngineEl.textContent = ocrEngine.available ? `Engine: ${ocrEngine.engine}` : "Engine unavailable ([ocr] extra)";
       ocrEngineEl.className = "pill " + (ocrEngine.available ? "pill-ok" : "pill-warn");
       ocrEngineEl.title = ocrEngine.reason || "";
+    }
+
+    const ocrBar = $("ocr-overview-bar");
+    if (ocrBar) {
+      const total = (ocrStats && ocrStats.total) || 0;
+      const done = ocrStats
+        ? (ocrStats.done || 0) + (ocrStats.api_only || 0) + (ocrStats.empty || 0) + (ocrStats.skipped || 0)
+        : 0;
+      const withText = (ocrStats && ocrStats.with_text) || 0;
+      const errCount = (ocrStats && ocrStats.errors) || 0;
+      const enginesMap = (ocrEngine && ocrEngine.engines) || {};
+      const unhealthyEngines = Object.entries(enginesMap)
+        .filter(([, info]) => info && info.healthy === false)
+        .map(([k]) => k);
+      const showBar = total > 0 || ocrEnabledFlag || unhealthyEngines.length > 0;
+      ocrBar.classList.toggle("hidden", !showBar);
+
+      const summaryEl = $("ocr-overview-summary");
+      if (summaryEl) {
+        const statusLabel = ocrEnabledFlag ? "Enabled" : "Paused";
+        summaryEl.textContent = `${statusLabel} · ${done.toLocaleString()}/${total.toLocaleString()} scanned · ${withText.toLocaleString()} with text`;
+      }
+      const errBadge = $("ocr-overview-errors");
+      if (errBadge) {
+        errBadge.textContent = `${errCount.toLocaleString()} error${errCount === 1 ? "" : "s"}`;
+        errBadge.classList.toggle("hidden", errCount === 0);
+      }
+      const engWarn = $("ocr-overview-engine-warn");
+      if (engWarn) {
+        engWarn.textContent = unhealthyEngines.length
+          ? `Engine issue: ${unhealthyEngines.join(", ")}`
+          : "";
+        engWarn.classList.toggle("hidden", unhealthyEngines.length === 0);
+      }
+      const retryBtn = $("btn-overview-retry-ocr");
+      if (retryBtn) retryBtn.classList.toggle("hidden", errCount === 0);
+      const toggleOcrBtn = $("btn-overview-toggle-ocr");
+      if (toggleOcrBtn) {
+        toggleOcrBtn.textContent = ocrEnabledFlag ? "Pause OCR" : "Enable OCR";
+        toggleOcrBtn.dataset.ocrEnabled = ocrEnabledFlag ? "1" : "0";
+      }
     }
   }
 
@@ -620,13 +725,41 @@
       .join("");
   }
 
+  let lastAlbumsCache = [];
+
   function renderAlbums(albums) {
+    if (Array.isArray(albums)) {
+      lastAlbumsCache = albums;
+    }
     const tbody = $("albums-tbody");
-    if (!albums.length) {
+    const searchEl = $("albums-search-input");
+    const filterEl = $("albums-filter-select");
+    const countEl = $("albums-count-label");
+    const query = searchEl ? String(searchEl.value || "").trim().toLowerCase() : "";
+    const statusFilter = filterEl ? String(filterEl.value || "all") : "all";
+
+    const filtered = lastAlbumsCache.filter((al) => {
+      if (query && !String(al.name || "").toLowerCase().includes(query)) return false;
+      if (statusFilter === "pending" && !(Number(al.pending_items || 0) > 0)) return false;
+      if (statusFilter === "synced" && Number(al.pending_items || 0) > 0) return false;
+      return true;
+    });
+
+    if (countEl) {
+      countEl.textContent =
+        lastAlbumsCache.length > 0
+          ? `Showing ${filtered.length} of ${lastAlbumsCache.length}`
+          : "";
+    }
+    if (!lastAlbumsCache.length) {
       tbody.innerHTML = '<tr><td colspan="5" class="muted center">No albums detected yet.</td></tr>';
       return;
     }
-    tbody.innerHTML = albums
+    if (!filtered.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="muted center">No albums match your filter.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = filtered
       .map(
         (al) => `
         <tr>
@@ -640,13 +773,47 @@
       .join("");
   }
 
+  let lastLogsCache = [];
+  let activeLogFilter = "all";
+
+  function getFilteredLogs() {
+    const searchEl = $("log-search-input");
+    const q = searchEl ? String(searchEl.value || "").trim().toLowerCase() : "";
+    return lastLogsCache.filter((entry) => {
+      const lvl = String(entry.level || "").toUpperCase();
+      const comp = String(entry.component || "").toLowerCase();
+      const msg = String(entry.message || "").toLowerCase();
+      if (activeLogFilter === "issues" && lvl !== "ERROR" && lvl !== "WARNING" && lvl !== "WARN") {
+        return false;
+      }
+      if (activeLogFilter === "ocr" && !comp.includes("ocr") && !msg.includes("ocr")) {
+        return false;
+      }
+      if (activeLogFilter === "dedup" && !comp.includes("dedup") && !msg.includes("dedup") && !msg.includes("hardlink")) {
+        return false;
+      }
+      if (q && !msg.includes(q) && !comp.includes(q) && !lvl.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }
+
   function renderLogs(logs) {
+    if (Array.isArray(logs)) {
+      lastLogsCache = logs;
+    }
     const container = $("logs-container");
-    if (!logs.length) {
+    if (!lastLogsCache.length) {
       container.innerHTML = '<div class="muted center">No activity logged yet.</div>';
       return;
     }
-    container.innerHTML = logs
+    const visible = getFilteredLogs();
+    if (!visible.length) {
+      container.innerHTML = '<div class="muted center">No log entries match the active filter.</div>';
+      return;
+    }
+    container.innerHTML = visible
       .map(
         (entry) => `
         <div class="log-item log-level-${escapeHtml(entry.level)}">
@@ -658,6 +825,50 @@
         </div>`
       )
       .join("");
+  }
+
+  // Filter toolbar bindings for Albums & Activity Log
+  const albumsSearchInput = $("albums-search-input");
+  const albumsFilterSelect = $("albums-filter-select");
+  if (albumsSearchInput) albumsSearchInput.addEventListener("input", () => renderAlbums());
+  if (albumsFilterSelect) albumsFilterSelect.addEventListener("change", () => renderAlbums());
+
+  const logFilterBar = $("log-filter-bar");
+  if (logFilterBar) {
+    logFilterBar.addEventListener("click", (e) => {
+      const chip = e.target && e.target.closest ? e.target.closest("[data-log-filter]") : null;
+      if (!chip) return;
+      activeLogFilter = chip.dataset.logFilter || "all";
+      logFilterBar.querySelectorAll(".filter-chip").forEach((c) => {
+        c.classList.toggle("active", c === chip);
+      });
+      renderLogs();
+    });
+  }
+  const logSearchInput = $("log-search-input");
+  if (logSearchInput) logSearchInput.addEventListener("input", () => renderLogs());
+
+  const copyLogsBtn = $("btn-copy-logs");
+  if (copyLogsBtn) {
+    copyLogsBtn.addEventListener("click", async () => {
+      const lines = getFilteredLogs().map(
+        (e) => `${e.created_at || ""} [${e.component || ""}] ${e.level || ""}: ${e.message || ""}`
+      );
+      if (!lines.length) {
+        showToast("No log entries to copy.");
+        return;
+      }
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(lines.join("\n"));
+          showToast(`Copied ${lines.length} log line(s) to clipboard.`);
+        } else {
+          showToast("Clipboard API unavailable in this browser.", true);
+        }
+      } catch (err) {
+        showToast(`Could not copy logs: ${err.message}`, true);
+      }
+    });
   }
 
   let refreshInFlight = false;
@@ -742,6 +953,39 @@
   }
 
   let settingsRetryTimer = null;
+  let settingsDirty = false;
+
+  function setSettingsDirty(isDirty) {
+    settingsDirty = Boolean(isDirty);
+    const bar = $("settings-dirty-bar");
+    if (bar) bar.classList.toggle("hidden", !settingsDirty);
+  }
+
+  function syncOcrLangCheckboxesFromInput() {
+    const input = $("ocr_languages");
+    const group = $("ocr-lang-pills");
+    if (!input || !group) return;
+    const selected = new Set(
+      String(input.value || "")
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    group.querySelectorAll("input[data-ocr-lang]").forEach((cb) => {
+      cb.checked = selected.has(String(cb.dataset.ocrLang || "").toLowerCase());
+    });
+  }
+
+  function syncOcrLangInputFromCheckboxes() {
+    const input = $("ocr_languages");
+    const group = $("ocr-lang-pills");
+    if (!input || !group) return;
+    const vals = [];
+    group.querySelectorAll("input[data-ocr-lang]").forEach((cb) => {
+      if (cb.checked && cb.dataset.ocrLang) vals.push(cb.dataset.ocrLang);
+    });
+    input.value = vals.join(",");
+  }
 
   async function loadSettings(bgRetryAttempt = 0) {
     const defaultRedirectUri = IS_CGI_PROXY
@@ -765,6 +1009,8 @@
           el.value = val ?? "";
         }
       }
+      syncOcrLangCheckboxesFromInput();
+      setSettingsDirty(false);
       updateRedirectUriWarning(defaultRedirectUri);
       const redirectInput = $("google_redirect_uri");
       if (redirectInput && !redirectInput.dataset.warnBound) {
@@ -804,28 +1050,95 @@
         updates[el.name] = el.value;
       }
     }
+    const saveBtn = $("btn-save-settings");
+    const stickySaveBtn = $("btn-save-settings-sticky");
+    if (stickySaveBtn) stickySaveBtn.disabled = true;
     try {
-      await apiFetch("/api/settings", {
-        method: "PUT",
-        body: JSON.stringify({ updates }),
+      return await withButtonLoading(saveBtn, "Saving…", async () => {
+        await apiFetch("/api/settings", {
+          method: "PUT",
+          body: JSON.stringify({ updates }),
+        });
+        setSettingsDirty(false);
+        showToast("Settings saved and applied.");
+        await refreshDashboard();
+        return true;
       });
-      showToast("Settings saved and applied.");
-      await refreshDashboard();
-      return true;
     } catch (err) {
       showToast(err.message, true);
       return false;
+    } finally {
+      if (stickySaveBtn) stickySaveBtn.disabled = false;
     }
   }
 
   // Bind controls
-  $("settings-form").addEventListener("submit", saveSettings);
+  const settingsFormEl = $("settings-form");
+  settingsFormEl.addEventListener("submit", saveSettings);
+  const markDirtyFromEvent = (e) => {
+    const t = e && e.target;
+    if (!t) return;
+    if (t.id === "ui-theme-select" || t.id === "mobile-token-label" || t.id === "mobile-token-url") {
+      return;
+    }
+    setSettingsDirty(true);
+  };
+  settingsFormEl.addEventListener("input", markDirtyFromEvent);
+  settingsFormEl.addEventListener("change", markDirtyFromEvent);
+
+  const ocrLangGroup = $("ocr-lang-pills");
+  if (ocrLangGroup) {
+    ocrLangGroup.addEventListener("change", () => {
+      syncOcrLangInputFromCheckboxes();
+      setSettingsDirty(true);
+    });
+  }
+
+  const discardSettingsBtn = $("btn-discard-settings");
+  if (discardSettingsBtn) {
+    discardSettingsBtn.addEventListener("click", async () => {
+      await loadSettings();
+      showToast("Unsaved settings changes discarded.");
+    });
+  }
+  const stickySaveBtnEl = $("btn-save-settings-sticky");
+  if (stickySaveBtnEl) {
+    stickySaveBtnEl.addEventListener("click", () => saveSettings());
+  }
+
+  const copyRedirectBtn = $("btn-copy-redirect-uri");
+  if (copyRedirectBtn) {
+    copyRedirectBtn.addEventListener("click", async () => {
+      const uri = ($("computed-redirect-uri") && $("computed-redirect-uri").textContent) || "";
+      if (!uri) return;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(uri);
+          showToast("OAuth Redirect URI copied to clipboard.");
+        } else {
+          showToast("Clipboard API unavailable in this browser.", true);
+        }
+      } catch (err) {
+        showToast(`Could not copy URI: ${err.message}`, true);
+      }
+    });
+  }
+
+  document.querySelectorAll(".settings-nav-link").forEach((link) => {
+    link.addEventListener("click", () => {
+      document.querySelectorAll(".settings-nav-link").forEach((l) => {
+        l.classList.toggle("active", l === link);
+      });
+    });
+  });
 
   $("btn-scan").addEventListener("click", async () => {
     try {
-      await apiFetch("/api/actions/scan", { method: "POST" });
-      showToast("Background scan started.");
-      await refreshDashboard();
+      await withButtonLoading($("btn-scan"), "Starting…", async () => {
+        await apiFetch("/api/actions/scan", { method: "POST" });
+        showToast("Background scan started.");
+        await refreshDashboard();
+      });
     } catch (err) {
       showToast(err.message, true);
     }
@@ -843,9 +1156,11 @@
 
   $("btn-index-existing").addEventListener("click", async () => {
     try {
-      await apiFetch("/api/actions/index-existing", { method: "POST" });
-      showToast("Incremental existing NAS library index queued.");
-      await refreshDashboard();
+      await withButtonLoading($("btn-index-existing"), "Queuing…", async () => {
+        await apiFetch("/api/actions/index-existing", { method: "POST" });
+        showToast("Incremental existing NAS library index queued.");
+        await refreshDashboard();
+      });
     } catch (err) {
       showToast(err.message, true);
     }
@@ -854,24 +1169,56 @@
   if ($("btn-run-ocr")) {
     $("btn-run-ocr").addEventListener("click", async () => {
       try {
-        await apiFetch("/api/actions/run-ocr", { method: "POST" });
-        showToast("Offline OCR & auto-tagging pass queued.");
-        await refreshDashboard();
+        await withButtonLoading($("btn-run-ocr"), "Queuing…", async () => {
+          await apiFetch("/api/actions/run-ocr", { method: "POST" });
+          showToast("Offline OCR & auto-tagging pass queued.");
+          await refreshDashboard();
+        });
       } catch (err) {
         showToast(err.message, true);
       }
     });
   }
 
-  if ($("btn-reset-ocr")) {
-    $("btn-reset-ocr").addEventListener("click", async () => {
-      try {
+  const handleResetFailedOcr = async (btn) => {
+    try {
+      await withButtonLoading(btn, "Resetting…", async () => {
         const res = await apiFetch("/api/actions/reset-ocr", {
           method: "POST",
           body: JSON.stringify({ scope: "errors" }),
         });
         showToast(`Reset ${res.reset_count || 0} failed OCR item(s) to pending.`);
         await refreshDashboard();
+      });
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
+
+  if ($("btn-reset-ocr")) {
+    $("btn-reset-ocr").addEventListener("click", () => handleResetFailedOcr($("btn-reset-ocr")));
+  }
+  if ($("btn-overview-retry-ocr")) {
+    $("btn-overview-retry-ocr").addEventListener("click", () =>
+      handleResetFailedOcr($("btn-overview-retry-ocr"))
+    );
+  }
+  if ($("btn-overview-toggle-ocr")) {
+    $("btn-overview-toggle-ocr").addEventListener("click", async () => {
+      const btn = $("btn-overview-toggle-ocr");
+      const currentlyEnabled = btn.dataset.ocrEnabled === "1";
+      const nextEnabled = !currentlyEnabled;
+      try {
+        await withButtonLoading(btn, nextEnabled ? "Enabling…" : "Pausing…", async () => {
+          await apiFetch("/api/settings", {
+            method: "PUT",
+            body: JSON.stringify({ updates: { ocr_enabled: nextEnabled } }),
+          });
+          const chk = $("ocr_enabled");
+          if (chk) chk.checked = nextEnabled;
+          showToast(nextEnabled ? "Offline OCR enabled." : "Offline OCR paused.");
+          await refreshDashboard();
+        });
       } catch (err) {
         showToast(err.message, true);
       }
@@ -1415,6 +1762,12 @@
     if (box) box.classList.remove("hidden");
     const hashEl = $("dedup-plan-hash");
     if (hashEl) hashEl.textContent = currentDedupPlanHash || "--";
+    const kpiReclaim = $("dedup-kpi-reclaim");
+    if (kpiReclaim) kpiReclaim.textContent = formatBytes(plan.total_bytes_reclaimable || 0);
+    const kpiVariants = $("dedup-kpi-variants");
+    if (kpiVariants) kpiVariants.textContent = Number(plan.total_variant_dups_to_remove || 0).toLocaleString();
+    const kpiHardlinks = $("dedup-kpi-hardlinks");
+    if (kpiHardlinks) kpiHardlinks.textContent = Number(plan.total_hardlinks_planned || 0).toLocaleString();
     const summaryEl = $("dedup-plan-summary");
     if (summaryEl) {
       summaryEl.innerHTML =
@@ -1436,12 +1789,12 @@
           .map(
             (g) => `
           <tr>
-            <td><code>${escapeHtml(g.survivor_dir || "/")}</code></td>
-            <td>${(g.variant_dirs || []).length}</td>
-            <td>${Number(g.unique_hashes || 0).toLocaleString()}</td>
-            <td>${Number(g.moves_into_survivor || 0).toLocaleString()}</td>
-            <td>${Number(g.duplicates_to_remove || 0).toLocaleString()}</td>
-            <td>${formatBytes(g.bytes_reclaimable || 0)}</td>
+            <td data-label="Surviving Folder"><code>${escapeHtml(g.survivor_dir || "/")}</code></td>
+            <td data-label="Variant Folders">${(g.variant_dirs || []).length}</td>
+            <td data-label="Unique Items">${Number(g.unique_hashes || 0).toLocaleString()}</td>
+            <td data-label="Moves to Union">${Number(g.moves_into_survivor || 0).toLocaleString()}</td>
+            <td data-label="Dups Removed">${Number(g.duplicates_to_remove || 0).toLocaleString()}</td>
+            <td data-label="Reclaimable">${formatBytes(g.bytes_reclaimable || 0)}</td>
           </tr>`
           )
           .join("");
@@ -1451,6 +1804,35 @@
     const execBtn = $("btn-dedup-execute");
     if (chk) chk.checked = false;
     if (execBtn) execBtn.disabled = true;
+  }
+
+  async function loadDedupAudit() {
+    const tbody = $("dedup-audit-tbody");
+    if (!tbody) return;
+    try {
+      const res = await apiFetch("/api/dedup/audit?limit=50");
+      const entries = (res && res.entries) || [];
+      if (!entries.length) {
+        tbody.innerHTML = '<tr><td colspan="5" class="muted center">No deduplication audit entries recorded yet.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = entries
+        .map((e) => {
+          const act = String(e.action || "");
+          const pillCls = act.includes("abort") || act.includes("error") ? "pill-err" : "pill-ok";
+          return `
+          <tr>
+            <td data-label="Time">${formatTime(e.created_at)}</td>
+            <td data-label="Action"><span class="pill ${pillCls}">${escapeHtml(act)}</span></td>
+            <td data-label="Source"><code>${escapeHtml(e.source_rel_path || "--")}</code></td>
+            <td data-label="Target"><code>${escapeHtml(e.target_rel_path || "--")}</code></td>
+            <td data-label="Reclaimed">${formatBytes(e.bytes_reclaimed || 0)}</td>
+          </tr>`;
+        })
+        .join("");
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="5" class="muted center">Could not load audit log: ${escapeHtml(err.message)}</td></tr>`;
+    }
   }
 
   async function pollDedupStatus() {
@@ -1465,6 +1847,7 @@
         statusEl.textContent = `Completed (run ${status.run_id}): ${status.moves_completed || 0} merged, ${status.variant_dups_removed || 0} variant dups removed, ${status.variant_dirs_removed || 0} variant folders removed, ${status.hardlinks_created || 0} hardlinks created, ${formatBytes(status.bytes_reclaimed || 0)} reclaimed (${status.aborted_items || 0} aborted).`;
         showToast(`Deduplication complete: ${formatBytes(status.bytes_reclaimed || 0)} reclaimed.`);
         refreshDashboard(true);
+        loadDedupAudit();
       } else if (status.state === "error") {
         statusEl.textContent = `Deduplication error: ${status.error || "unknown"}`;
         showToast(`Deduplication failed: ${status.error || "unknown"}`, true);
@@ -1477,17 +1860,29 @@
   const dedupPlanBtn = $("btn-dedup-plan");
   if (dedupPlanBtn) {
     dedupPlanBtn.addEventListener("click", async () => {
-      dedupPlanBtn.disabled = true;
       try {
-        const res = await apiFetch("/api/dedup/plan", { timeoutMs: 60000 });
-        renderDedupPlan(res.plan || {});
-        showToast("Dry-run deduplication plan ready for review.");
+        await withButtonLoading(dedupPlanBtn, "Analyzing…", async () => {
+          const res = await apiFetch("/api/dedup/plan", { timeoutMs: 60000 });
+          renderDedupPlan(res.plan || {});
+          showToast("Dry-run deduplication plan ready for review.");
+        });
       } catch (err) {
         showToast(`Could not build dry-run plan: ${err.message}`, true);
-      } finally {
-        dedupPlanBtn.disabled = false;
       }
     });
+  }
+
+  const dedupAuditDetails = $("dedup-audit-details");
+  if (dedupAuditDetails) {
+    dedupAuditDetails.addEventListener("toggle", () => {
+      if (dedupAuditDetails.open) loadDedupAudit();
+    });
+  }
+  const dedupAuditRefreshBtn = $("btn-dedup-audit-refresh");
+  if (dedupAuditRefreshBtn) {
+    dedupAuditRefreshBtn.addEventListener("click", () =>
+      withButtonLoading(dedupAuditRefreshBtn, "Loading…", loadDedupAudit)
+    );
   }
 
   const dedupConfirmChk = $("chk-dedup-confirm");
@@ -1513,6 +1908,20 @@
       } catch (err) {
         showToast(`Could not start deduplication: ${err.message}`, true);
         dedupExecBtn.disabled = false;
+      }
+    });
+  }
+
+  // Close Users modal on Escape key & restore focus
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("keydown", (e) => {
+      if (e && e.key === "Escape") {
+        const modal = $("users-modal");
+        if (modal && !modal.classList.contains("hidden")) {
+          modal.classList.add("hidden");
+          const trigger = $("btn-manage-users");
+          if (trigger && typeof trigger.focus === "function") trigger.focus();
+        }
       }
     });
   }

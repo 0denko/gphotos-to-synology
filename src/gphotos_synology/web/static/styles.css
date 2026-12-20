@@ -1015,3 +1015,303 @@ input[type="checkbox"] {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   Usability Enhancements: OCR bar, filters, Settings sidebar, sticky save bar
+   ========================================================================== */
+
+.btn-icon-toggle {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.btn.is-loading {
+  opacity: 0.72;
+  cursor: wait;
+}
+
+/* Actionable OCR status bar inside Live Background Worker card */
+.ocr-overview-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--btn-radius);
+}
+
+.ocr-overview-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ocr-overview-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* Filter toolbars (Activity Log, Albums) */
+.filter-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.filter-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.filter-chip {
+  background: var(--panel-alt);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.filter-chip:hover {
+  color: var(--text);
+  border-color: var(--input-border);
+}
+
+.filter-chip.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: var(--primary);
+  font-weight: 600;
+}
+
+.filter-search {
+  flex: 1 1 160px;
+  min-width: 140px;
+  padding: 5px 9px;
+  font-size: 12.5px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--input-border);
+  border-radius: var(--btn-radius);
+}
+
+.filter-select {
+  padding: 5px 9px;
+  font-size: 12.5px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--input-border);
+  border-radius: var(--btn-radius);
+}
+
+.filter-count {
+  font-size: 12px;
+  margin-left: auto;
+}
+
+/* Mini KPI strip inside Dedup Dry-Run Plan */
+.mini-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.mini-kpi {
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--btn-radius);
+  padding: 9px 12px;
+}
+
+.mini-kpi-value {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+  margin-top: 2px;
+}
+
+/* DSM Control Panel-style Settings sidebar layout */
+.settings-layout {
+  display: grid;
+  grid-template-columns: 185px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.settings-nav {
+  position: sticky;
+  top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px;
+}
+
+.settings-nav-link {
+  display: block;
+  padding: 7px 10px;
+  border-radius: var(--btn-radius);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.settings-nav-link:hover {
+  background: var(--panel-alt);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.settings-nav-link.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+/* Copy hint row for Google OAuth Redirect URI */
+.copy-hint-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+/* OCR language checkbox pills */
+.lang-pill-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.lang-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--input-border);
+  border-radius: var(--btn-radius);
+  background: var(--panel-alt);
+  font-size: 12.5px;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+  margin: 0;
+}
+
+.lang-pill:has(input:checked) {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+/* Collapsible advanced tuning disclosures */
+.advanced-section {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--btn-radius);
+  background: var(--panel-alt);
+}
+
+.advanced-section > summary {
+  padding: 8px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.advanced-section > summary:hover {
+  color: var(--text);
+}
+
+.advanced-section[open] > summary {
+  border-bottom: 1px solid var(--divider);
+  color: var(--text);
+}
+
+.advanced-body {
+  padding: 12px;
+  background: var(--panel);
+  border-radius: 0 0 var(--btn-radius) var(--btn-radius);
+}
+
+/* Sticky Unsaved Changes bar in Settings */
+.sticky-save-bar {
+  position: sticky;
+  bottom: 12px;
+  z-index: 40;
+  margin-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--toast-bg);
+  border: 1px solid var(--primary);
+  border-left: 4px solid var(--primary);
+  border-radius: var(--radius);
+  box-shadow: var(--toast-shadow);
+}
+
+.sticky-save-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+@media (max-width: 900px) {
+  .settings-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .settings-nav {
+    position: static;
+    flex-direction: row;
+    overflow-x: auto;
+    white-space: nowrap;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+@media (max-width: 600px) {
+  .mini-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .sticky-save-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .filter-chip,
+  .settings-nav-link {
+    transition: none;
+  }
+}
+
