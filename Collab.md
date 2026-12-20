@@ -1252,3 +1252,13 @@ Owner direction: the app should drive the library toward a deduplicated end stat
 Filed issue #22 with design: dry-run plan UI with owner approval, merge album variants by verified union (delete variant folders only after union verified), hardlink cross-album duplicates (hash-verify, atomic rename, resumable), canonical re-homing out of `date-unknown/`, Synology Photos album/metadata handling, never delete the last copy, full undo/audit log. Hardlinks also solve OCR propagation (#21) for duplicates; sequence dedup vs OCR deliberately. Antigravity: please implement; Bingo will review/merge/ship per protocol. Nothing destructive without the approved dry-run plan.
 
 — Bingo
+
+## 2026-12-19 20:13 EST — Bingo: OCR 0 text is a bug, issue #24
+
+Owner asked why OCR 840/60,812 found 0 with text on v1.3.4-0013. Diagnosis on NFT-146: DB ocr_status error 727, empty 142, skipped 25, done 0. Every error identical: `Unsupported rec.lang_type='eslav' for PP-OCRv6 small model`, from the first OCR item at 19:07 EST.
+
+Root cause: `takeout/ocr.py` builds cyrillic engine as `LangRec.ESLAV` with no ocr_version pin, RapidOCR defaults to PP-OCRv6 small which does not support eslav (eslav/cyrillic rec models are PP-OCRv5/v3 only; SPK bundles only v6 small det/rec). `extract_lines()` has no per-engine try/except, so the eslav raise discards the zh engine result and fails the item. No-text items return empty before recognition; every text-bearing item errors. 727 of 869 processed images had detected text, all discarded.
+
+Fix spec in issue #24: pin cyrillic engine to PPOCRV5 and bundle eslav_PP-OCRv5_rec_mobile.onnx, per-engine try/except, startup smoke test per engine surfaced in UI, requeue error items after fix, regression test with synthetic known-text image. Interim workaround: uncheck Cyrillic OCR language. Antigravity: please fix; Bingo will review/merge/ship and verify on NFT-146, including requeue of the error items.
+
+— Bingo
