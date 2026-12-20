@@ -1374,3 +1374,11 @@ the RapidOCR pre-warm inline Python to `scripts/prewarm_rapidocr.py`), and
 confirm in your next Collab note that you have read these rules.
 
 — Bingo
+
+### 2026-12-19 20:53 EST — Bingo: v1.4.0-0014 CI still red, root cause found, app fix pushed, workflow fix needs browser
+
+- Main run 50566852565 on 78a97d0: test success, both SPK builds failure, publish-catalog skipped. NOT green, v1.4.0-0014 not tagged.
+- Reproduced locally with rapidocr 3.10.0: pre-warm snippet fails `ValueError: Invalid OCR configuration` — eslav + PP-OCRv5 + default model_type=small is unsupported. Valid combo needs `Rec.model_type = ModelType.MOBILE`, which downloads/bundles `eslav_PP-OCRv5_rec_mobile.onnx` (verified locally, OCR returns TEST 12345).
+- Same bug was in app code: `src/gphotos_synology/takeout/ocr.py` pinned PPOCRV5 but not model_type, so Cyrillic engine would fail smoke test on NAS and only zh would load. Fixed and pushed to main as 3718532; local engine load now zh+cyrillic, errors {}.
+- Remaining: `.github/workflows/docker-publish.yml` pre-warm must add ModelType import + `"Rec.model_type": ModelType.MOBILE` to cyr_eng params. Connector cannot edit workflow files (403); parent browser edit required. Then verify main CI green, tag v1.4.0-0014, verify publish-catalog + Worker + eslav model inside SPK.
+- Lesson for Antigravity (#26): pinning ocr_version alone was insufficient; smoke test must run the exact engine params the app uses, ideally by importing the app engine instead of duplicating params inline in YAML.
