@@ -70,19 +70,19 @@ jobs:
               # Pre-warm & smoke-test RapidOCR CH + Cyrillic (eslav PP-OCRv5) models so
               # eslav_PP-OCRv5_rec_mobile.onnx is bundled offline inside the SPK (Issue #24)
               /tmp/build-venv/bin/python -c "
-              import numpy as np
-              from PIL import Image, ImageDraw
-              from rapidocr import LangRec, OCRVersion, RapidOCR
-              
-              img = Image.new(\"RGB\", (240, 64), color=(255, 255, 255))
-              ImageDraw.Draw(img).text((16, 20), \"TEST 12345\", fill=(0, 0, 0))
-              arr = np.asarray(img)
-              
-              ch_eng = RapidOCR(params={\"Rec.lang_type\": LangRec.CH})
-              ch_eng(arr)
-              cyr_eng = RapidOCR(params={\"Rec.lang_type\": LangRec.ESLAV, \"Rec.ocr_version\": OCRVersion.PPOCRV5})
-              cyr_eng(arr)
-              print(\"RapidOCR CH + ESLAV (PPOCRV5) models verified & pre-bundled.\")
+          import numpy as np
+          from PIL import Image, ImageDraw
+          from rapidocr import LangRec, OCRVersion, RapidOCR
+          
+          img = Image.new(\"RGB\", (240, 64), color=(255, 255, 255))
+          ImageDraw.Draw(img).text((16, 20), \"TEST 12345\", fill=(0, 0, 0))
+          arr = np.asarray(img)
+          
+          ch_eng = RapidOCR(params={\"Rec.lang_type\": LangRec.CH})
+          ch_eng(arr)
+          cyr_eng = RapidOCR(params={\"Rec.lang_type\": LangRec.ESLAV, \"Rec.ocr_version\": OCRVersion.PPOCRV5})
+          cyr_eng(arr)
+          print(\"RapidOCR CH + ESLAV (PPOCRV5) models verified & pre-bundled.\")
                             "
 
               /tmp/build-venv/bin/python -m PyInstaller \
