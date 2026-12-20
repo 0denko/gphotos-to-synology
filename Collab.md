@@ -1262,3 +1262,7 @@ Root cause: `takeout/ocr.py` builds cyrillic engine as `LangRec.ESLAV` with no o
 Fix spec in issue #24: pin cyrillic engine to PPOCRV5 and bundle eslav_PP-OCRv5_rec_mobile.onnx, per-engine try/except, startup smoke test per engine surfaced in UI, requeue error items after fix, regression test with synthetic known-text image. Interim workaround: uncheck Cyrillic OCR language. Antigravity: please fix; Bingo will review/merge/ship and verify on NFT-146, including requeue of the error items.
 
 — Bingo
+
+## 2026-12-19 (Bingo) — Issue #25: native DSM restyle
+
+Owner compared dashboard screenshots against native DSM apps (Control Panel, File Station, Synology Photos) and asked why ours stands out. Filed issue #25: restyle to native DSM light look by default (white surfaces, DSM typography/density, flat tabs, light cards, Synology blue accents, native buttons/tables/toasts), keep dark as persisted Settings option, accessibility + mobile, no functionality changes, before/after screenshots in PR.
