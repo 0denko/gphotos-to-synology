@@ -72,7 +72,7 @@ jobs:
               /tmp/build-venv/bin/python -c "
           import numpy as np
           from PIL import Image, ImageDraw
-          from rapidocr import LangRec, OCRVersion, RapidOCR
+          from rapidocr import LangRec, ModelType, OCRVersion, RapidOCR
           
           img = Image.new(\"RGB\", (240, 64), color=(255, 255, 255))
           ImageDraw.Draw(img).text((16, 20), \"TEST 12345\", fill=(0, 0, 0))
@@ -80,7 +80,7 @@ jobs:
           
           ch_eng = RapidOCR(params={\"Rec.lang_type\": LangRec.CH})
           ch_eng(arr)
-          cyr_eng = RapidOCR(params={\"Rec.lang_type\": LangRec.ESLAV, \"Rec.ocr_version\": OCRVersion.PPOCRV5})
+          cyr_eng = RapidOCR(params={\"Rec.lang_type\": LangRec.ESLAV, \"Rec.ocr_version\": OCRVersion.PPOCRV5, \"Rec.model_type\": ModelType.MOBILE})
           cyr_eng(arr)
           print(\"RapidOCR CH + ESLAV (PPOCRV5) models verified & pre-bundled.\")
                             "
