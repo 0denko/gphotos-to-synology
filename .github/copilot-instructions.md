@@ -20,6 +20,12 @@ Every version bump (e.g. `1.3.0-0009` → `1.3.0-0010` or `1.4.0-0010`) MUST upd
    - `tests/e2e/test_tier1_features.py` (`test_t1_e1_build_spk_metadata_and_archive_structure` and `test_t1_e6_unified_version_and_packaging_metadata`)
    - `tests/e2e/test_tier4_workloads.py` (`test_t4_w6_release_update_check_non_downgrade_checksum_and_watchtower_workflow`)
 6. **Updater mock "newer release" versions:** Ensure mock latest releases in `tests/test_updater.py`, `tests/e2e/test_tier3_interactions.py`, and `tests/e2e/test_tier4_workloads.py` stay strictly greater than the new `X.Y.Z` (e.g. `v1.4.0` when releasing `1.3.0-*`).
-7. **Local verification:** Run `uv run --extra dev ruff check src tests` and `uv run --extra dev pytest -q` before pushing.
-8. **Git tag format:** Always tag the release as **`vX.Y.Z-NNNN`** (matching `build_spk.py VERSION` verbatim, e.g. `v1.3.0-0009` — never bare `v1.3.0`), because `.github/workflows/docker-publish.yml`'s `publish-catalog` job sets Package Center `packages-{arch}.json` `"version"` to `tag.lstrip("v")`.
-9. **Post-release handoff:** After the tag CI run succeeds, record the SPK sizes, MD5s, and catalog publish status in `Collab.md`.
+7. **Local verification:** Run `uv run --extra dev ruff check src tests scripts` and `uv run --extra dev pytest -q` before pushing. If `.github/workflows/**` was touched, also validate every workflow YAML locally with `yaml.safe_load` / `actionlint` and record the result in the PR & `Collab.md`. Never inline multi-line Python/shell inside nested YAML `run:` blocks — extract to `scripts/` and invoke in one line.
+8. **Merge discipline:** **Never merge a PR with 0 check runs, pending checks, or `"No jobs were run."`** Zero checks is a hard stop. Verify `check_runs > 0` and all required checks (`actionlint`, `test`) are green on the exact head SHA before merging.
+9. **Release gates before & after tagging:**
+   - [ ] Workflow YAML parses / `actionlint` clean (if workflows touched)
+   - [ ] PR checks (`actionlint`, `test`) green on head SHA before merge (0 checks = do not merge)
+   - [ ] `main` CI green after merge **before** tagging
+   - [ ] Tag run green incl. `publish-catalog`; release assets + catalog/Worker verified serving the new version
+10. **Git tag format:** Always tag the release as **`vX.Y.Z-NNNN`** (matching `build_spk.py VERSION` verbatim, e.g. `v1.4.0-0014` — never bare `v1.4.0`), because `.github/workflows/docker-publish.yml`'s `publish-catalog` job sets Package Center `packages-{arch}.json` `"version"` to `tag.lstrip("v")`.
+11. **Post-release handoff:** After the tag CI run succeeds, record the SPK sizes, MD5s, and catalog publish status in `Collab.md`.

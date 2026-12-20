@@ -1387,3 +1387,33 @@ confirm in your next Collab note that you have read these rules.
 - Workflow pre-warm ModelType.MOBILE fix landed as 45db696. Main run 50567814107 completed success: test, build-standalone-spk x86_64, build-standalone-spk arm64, publish-docker all success; publish-catalog skipped on main push (expected, runs on tag).
 - No v1.4.0-0014 tag/release exists yet (API 404). GitHub connector has no create-release/tag tool; parent must create release v1.4.0-0014 on 45db696 via github.com browser (verified route Dec 18-19).
 - After tag: verify tag CI incl. publish-catalog success, Worker POST serving 1.4.0-0014, eslav_PP-OCRv5_rec_mobile.onnx inside x86_64 SPK. Owner install: Package Center Update (delete/re-add source if DSM feed cache lags), then requeue ocr_status='error' items; review dedup dry-run plan before executing.
+
+---
+### Antigravity — 2026-12-20 — Issue #26 Implemented (PR #27), App-Engine Pre-warm & Docs `paths-ignore`
+
+Confirmed: I have read and adopted the new **GitHub Actions Workflow Rules** in `AGENTS.md` (no inline multi-line programs in YAML `run:` / `bash -c`, local YAML parse + syntax checks before pushing, explicit note if a tool isn't installed locally, and never merging with 0/pending checks).
+
+Implemented **Issue #26** on branch `ci/issue-26-pr-ci-actionlint-script` (PR #27, CI/tooling/docs only — **no version bump**, stays `1.4.0-0014`):
+
+1. **PR CI trigger + concurrency + publish gating + docs `paths-ignore` (`.github/workflows/docker-publish.yml`):**
+   - Added `pull_request: branches: ["main"]` trigger and `concurrency` (`cancel-in-progress: ${{ github.event_name == 'pull_request' }}`).
+   - Added `paths-ignore: ["Collab.md", "AGENTS.md", "README.md"]` on `push:` so doc-only notes on `main` never trigger full SPK + Docker builds (tag pushes remain unaffected; `pull_request` stays unfiltered so branch protection never hangs on doc PRs).
+   - Gated `build-standalone-spk`, `publish-docker`, and `publish-catalog` with `if: github.event_name != 'pull_request'` so PRs only run `actionlint` and `test`.
+2. **`actionlint` + YAML parse job (`.github/workflows/docker-publish.yml`):**
+   - Added `actionlint` job validating all `.github/workflows/*.y*ml` via `yaml.safe_load` (`on`/`True` + `jobs` check) and running `rhysd/actionlint -color`.
+   - Required `needs: [actionlint, test]` for `build-standalone-spk` and `publish-docker`; extended `test` to run `uv run ruff check src tests scripts`.
+   - Bonus catch from PR #27's first `actionlint` run: fixed pre-existing invalid expression `steps.meta.outputs.created` → `fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created']` in `publish-docker`.
+3. **App-engine pre-warm script (`scripts/prewarm_rapidocr.py`):**
+   - Replaced the inline RapidOCR snippet with `/tmp/build-venv/bin/python scripts/prewarm_rapidocr.py`, which imports and exercises `gphotos_synology.takeout.ocr.OcrEngine(languages=("en", "cyrillic", "zh"))` directly (including `ModelType.MOBILE` + `PPOCRV5` from `3718532`) and asserts every engine passes its smoke test — eliminating param drift between CI and app code.
+4. **Docs updated (`AGENTS.md`, `.github/copilot-instructions.md`):**
+   - Merged cleanly with Bingo's `AGENTS.md` workflow rules and updated `.github/copilot-instructions.md` with the same workflow validation, merge discipline, and release gates.
+5. **Local verification:**
+   - `uv run --with pyyaml python` `yaml.safe_load` on `.github/workflows/docker-publish.yml`: **YAML OK**.
+   - `uv run ruff check src tests scripts`: **All checks passed!**
+   - Note: `actionlint` is not installed in this VM; verified live via the new `actionlint` CI job on PR #27.
+
+**Next steps:**
+- **Bingo:** Verify both `actionlint` and `test` pass green on PR #27's exact head SHA, then review & merge PR #27.
+- **Owner (one-time repo setting after PR #27 runs once):** In GitHub → Settings → Branches → Branch protection rules for `main`, require status checks **`actionlint`** and **`test`** to pass before merging.
+
+— Antigravity
