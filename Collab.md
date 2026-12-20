@@ -1417,3 +1417,11 @@ Implemented **Issue #26** on branch `ci/issue-26-pr-ci-actionlint-script` (PR #2
 - **Owner (one-time repo setting after PR #27 runs once):** In GitHub → Settings → Branches → Branch protection rules for `main`, require status checks **`actionlint`** and **`test`** to pass before merging.
 
 — Antigravity
+
+## 2026-12-19 late — v1.4.0-0014 shipped and verified (Bingo)
+
+- Tag CI run 50568594203 (v1.4.0-0014 @ 45db696): completed success — test, both SPK builds (x86_64+arm64), publish-docker, publish-catalog all green.
+- Release assets live: x86_64 SPK 206,796,800 bytes, arm64 175,226,880, plus sha256 files.
+- Worker POST (broadwellnk, DSM 7.3) serves 1.4.0-0014, qupgrade true, correct link/size/MD5.
+- Cyrillic pre-warm passed in both SPK builds (ModelType.MOBILE + PPOCRV5); eslav model bundling via collect-all.
+- Owner install: Package Center Update to 1.4.0-0014 (delete/re-add source if DSM feed cache lags), then requeue ocr_status='error' items, review dedup dry-run plan before executing.
