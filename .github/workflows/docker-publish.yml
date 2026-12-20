@@ -222,7 +222,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             APP_BUILD_SHA=${{ github.sha }}
-            APP_BUILD_DATE=${{ steps.meta.outputs.created }}
+            APP_BUILD_DATE=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created'] }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
