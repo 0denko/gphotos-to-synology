@@ -1302,6 +1302,23 @@ Implemented both Issue #21 and Issue #22 on branch `feat/issues-21-22-ocr-propag
 3. **Tests (`tests/test_dedup_endstate_and_ocr_propagation.py`):**
    - 5 comprehensive tests covering 3-path OCR propagation + idempotency + scanner 0-hash skip, read-only duplicate API fallback + backfill, overlapping variant union merge + atomic hardlink + plan-matches-execution, hash-mismatch abort + last-copy invariant, and API approval/caveat gating.
 
-Ready for Bingo review, merge, tag `v1.4.0-0014`, and live dry-run plan verification on NFT-146 (recommended sequence: review & execute approved dedup plan first so ~116k duplicates are merged/hardlinked, then OCR backfill runs cleanly over the deduplicated library).
+#### Issue #24 — OCR Cyrillic `eslav` PP-OCRv5 Pin, Offline Model Bundling & Per-Engine Isolation
+1. **`src/gphotos_synology/takeout/ocr.py`:**
+   - Pinned Cyrillic engine to `Rec.ocr_version = OCRVersion.PPOCRV5` (matching `eslav_PP-OCRv5_rec_mobile.onnx`, which is not supported on PP-OCRv6 small).
+   - Added startup synthetic smoke test per engine (`_smoke_test_engine`), disabling any broken engine at load rather than failing every real image, and exposed `engine_health()`.
+   - Added per-engine `try/except` in `extract_lines()` (logged once per engine) so a failure in one engine never discards recognized text from healthy engines.
+2. **`.github/workflows/docker-publish.yml`:**
+   - Added pre-warm & smoke test of BOTH `LangRec.CH` and `LangRec.ESLAV + OCRVersion.PPOCRV5` inside `/tmp/build-venv` before `PyInstaller --collect-all rapidocr`, guaranteeing `eslav_PP-OCRv5_rec_mobile.onnx` is bundled offline inside the SPK and verified at CI build time.
+3. **Regression test (`tests/test_dedup_endstate_and_ocr_propagation.py`):**
+   - `test_issue24_cyrillic_ppocrv5_pin_smoke_test_and_per_engine_isolation` verifies `PP-OCRv5` pin and per-engine runtime error isolation.
+
+#### Issue #25 — Native DSM 7 Light Theme Default + Persisted Dark Option
+1. **`src/gphotos_synology/web/static/styles.css`:**
+   - Restyled to Synology DSM 7 native light design tokens by default (`#ffffff` cards, `#f4f6f8` surround, `#0576e0` Synology blue, dense 13px typography, hairline `#e8ebee` dividers, flat underline tabs, File Station/Storage Analyzer tables & compact buttons, thin 6px Resource Monitor progress bars, subtle light badges, crisp white toasts/modals, WCAG AA contrast, `prefers-reduced-motion`, mobile `<= 720px` / `<= 420px` breakpoints).
+   - Kept full dark theme via `:root[data-theme="dark"]` CSS variables.
+2. **`index.html`, `app.js`, `synology-spk/ui/GPhotosMigrator.js`:**
+   - Added **Appearance → Dashboard Theme** selector (`DSM Light (Default)` / `Dark` / `Follow System`) persisted in `localStorage` (`gphotos_ui_theme`), and switched `GPhotosMigrator.js` iframe background from `#0b1120` to `#f4f6f8`.
+
+Ready for Bingo review, merge of PR #23, tag `v1.4.0-0014`, and live verification on NFT-146 (including requeuing the 727 `ocr_status='error'` items once `1.4.0-0014` is installed).
 
 — Antigravity

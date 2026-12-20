@@ -415,3 +415,78 @@ def test_issue22_api_plan_and_execute_require_approval_and_caveat_acknowledgment
         r_audit = client.get("/api/dedup/audit")
         assert r_audit.status_code == 200
         assert any(e["action"] == "hardlink" for e in r_audit.json()["entries"])
+
+
+def test_issue24_cyrillic_ppocrv5_pin_smoke_test_and_per_engine_isolation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Issue #24: Cyrillic engine pins OCRVersion.PPOCRV5, smoke test isolates broken engines,
+    and one failing engine during extract_lines never discards another engine's recognized text."""
+    import sys
+    import types
+
+    from gphotos_synology.takeout import ocr as ocr_mod
+
+    seen_params: list[dict[str, Any]] = []
+
+    class _FakeOutput:
+        def __init__(self, txts: list[str], scores: list[float]) -> None:
+            self.txts = txts
+            self.scores = scores
+
+    class _FakeLangRec:
+        CH = "ch"
+        EN = "en"
+        ESLAV = "eslav"
+
+    class _FakeOCRVersion:
+        PPOCRV5 = "PP-OCRv5"
+        PPOCRV6 = "PP-OCRv6"
+
+    class _FakeRapidOCR:
+        def __init__(self, params: dict[str, Any] | None = None) -> None:
+            self.params = dict(params or {})
+            seen_params.append(self.params)
+
+        def __call__(self, img_arr: Any) -> Any:
+            lang = self.params.get("Rec.lang_type")
+            ver = self.params.get("Rec.ocr_version")
+            if lang == "eslav" and ver != "PP-OCRv5":
+                raise ValueError("Unsupported rec.lang_type='eslav' for PP-OCRv6 small model")
+            return _FakeOutput(["HELLO WORLD 123"], [0.95])
+
+    fake_mod = types.ModuleType("rapidocr")
+    fake_mod.LangRec = _FakeLangRec  # type: ignore[attr-defined]
+    fake_mod.OCRVersion = _FakeOCRVersion  # type: ignore[attr-defined]
+    fake_mod.RapidOCR = _FakeRapidOCR  # type: ignore[attr-defined]
+    fake_np = types.ModuleType("numpy")
+    fake_np.asarray = lambda x: x  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "numpy", fake_np)
+    monkeypatch.setitem(sys.modules, "rapidocr", fake_mod)
+    monkeypatch.setattr(ocr_mod, "ocr_engine_info", lambda: {"available": True, "engine": "rapidocr", "reason": ""})
+
+    sample_img = tmp_path / "known_text.jpg"
+    sample_img.write_bytes(_make_jpeg(8))
+
+    # 1. With en, cyrillic, zh: Cyrillic MUST pin Rec.ocr_version=PP-OCRv5 and return non-empty text
+    engine = ocr_mod.RapidOcrEngine(languages={"en", "cyrillic", "zh"}, smoke_test_on_load=True)
+    lines = engine.extract_lines(sample_img)
+    assert lines
+    assert lines[0].text == "HELLO WORLD 123"
+    cyr_calls = [p for p in seen_params if p.get("Rec.lang_type") == "eslav"]
+    assert len(cyr_calls) == 1
+    assert cyr_calls[0].get("Rec.ocr_version") == "PP-OCRv5"
+    assert engine.engine_health()["errors"] == {}
+
+    # 2. If one engine raises at runtime, the other engine's text is still returned without raising
+    def _broken_engine(_arr: Any) -> Any:
+        raise RuntimeError("Simulated runtime failure in one engine")
+
+    def _healthy_engine(_arr: Any) -> Any:
+        return _FakeOutput(["SURVIVED TEXT"], [0.92])
+
+    engine._engines = [("cyrillic", _broken_engine), ("zh", _healthy_engine)]
+    lines2 = engine.extract_lines(sample_img)
+    assert len(lines2) == 1
+    assert lines2[0].text == "SURVIVED TEXT"
+    assert "cyrillic" in engine.engine_health()["errors"]

@@ -25,12 +25,57 @@
   let isPaused = false;
   let toastTimer = null;
 
+  // Theme management (DSM Light default, Dark & Follow System persisted in localStorage)
+  const UI_THEME_KEY = "gphotos_ui_theme";
+  function applyUiTheme(mode) {
+    const clean = mode === "dark" || mode === "system" ? mode : "light";
+    let effective = clean;
+    if (clean === "system") {
+      try {
+        effective =
+          window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light";
+      } catch {
+        effective = "light";
+      }
+    }
+    if (document.documentElement) {
+      if (effective === "dark") {
+        document.documentElement.setAttribute("data-theme", "dark");
+      } else {
+        document.documentElement.removeAttribute("data-theme");
+      }
+    }
+    const sel = $("ui-theme-select");
+    if (sel && sel.value !== clean) {
+      sel.value = clean;
+    }
+  }
+  try {
+    applyUiTheme(window.localStorage ? window.localStorage.getItem(UI_THEME_KEY) || "light" : "light");
+  } catch {
+    applyUiTheme("light");
+  }
+  const themeSelectEl = $("ui-theme-select");
+  if (themeSelectEl) {
+    themeSelectEl.addEventListener("change", () => {
+      const val = themeSelectEl.value || "light";
+      try {
+        if (window.localStorage) window.localStorage.setItem(UI_THEME_KEY, val);
+      } catch {
+        // Ignore storage errors
+      }
+      applyUiTheme(val);
+    });
+  }
+
   let toastIsRetryHint = false;
 
   function showToast(message, isError = false, isRetryHint = false) {
     const el = $("toast");
     el.textContent = message;
-    el.style.borderColor = isError ? "#ef4444" : "#3b82f6";
+    el.style.borderLeftColor = isError ? "var(--danger)" : "var(--primary)";
     el.classList.remove("hidden");
     toastIsRetryHint = Boolean(isRetryHint);
     clearTimeout(toastTimer);

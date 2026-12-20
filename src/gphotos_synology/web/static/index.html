@@ -315,6 +315,27 @@
       <!-- SETTINGS TAB -->
       <section id="tab-settings" class="tab-panel">
         <form id="settings-form" class="settings-grid">
+          <!-- Appearance / Theme Card -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Appearance</h2>
+                <p class="muted">
+                  Match Synology DSM's native light theme by default, or switch to dark mode.
+                </p>
+              </div>
+            </div>
+            <div class="field">
+              <label for="ui-theme-select">Dashboard Theme</label>
+              <select id="ui-theme-select">
+                <option value="light">DSM Light (Default)</option>
+                <option value="dark">Dark</option>
+                <option value="system">Follow System</option>
+              </select>
+              <small class="hint">Saved automatically in this browser.</small>
+            </div>
+          </div>
+
           <!-- Google Drive Card -->
           <div class="card">
             <div class="card-header">
