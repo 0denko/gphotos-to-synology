@@ -84,3 +84,23 @@ and in `Collab.md` instead of silently skipping them.
   a release.
 - Local `ruff`/`pytest`/`node --check` do not parse workflow YAML and do
   not substitute for PR CI on workflow changes.
+
+### Scripts called only by gated jobs must be exercised by the PR `test` job (second break, 2026-12-19)
+
+Externalizing code to `scripts/` is not enough if nothing in PR CI runs it.
+On 2026-12-19 (same evening as PR #23) `scripts/prewarm_rapidocr.py` merged
+via PR #27 importing `OcrEngine` — renamed to `RapidOcrEngine` — calling a
+non-existent `ensure_loaded()` and misreading `engine_health()`. The script
+only runs in `build-standalone-spk`, which is gated off for PRs
+(`if: github.event_name != 'pull_request'`), so PR CI was green and `main`
+broke after merge, blocking the v1.4.1-0015 tag.
+
+- Any change to `scripts/prewarm_rapidocr.py` (or any script only invoked by
+  a PR-gated job) **requires test-job execution**: a test under `tests/`
+  that imports the script and exercises its entry point against the real
+  app API shape (fake/stub heavy deps like rapidocr/models) must run in the
+  PR `test` job (`uv run pytest`) and be green on the exact head SHA.
+- Renaming/moving an app class or method used by a `scripts/` file requires
+  grepping `scripts/` for the old name in the same PR.
+- "It is in a script file now" / ruff-clean is not verification. If PR CI
+  never executes the code path, assume it is broken.
