@@ -118,3 +118,37 @@ def test_issue18_request_timing_header_and_frontend_retry_resilience(tmp_path: P
         assert "refreshSecondaryTabs" in js
         assert "NAS disk is busy" in js
 
+
+def test_ui_usability_enhancements_controls_and_hooks(tmp_path: Path) -> None:
+    """Verify usability controls (sticky save bar, OCR overview bar, filters, audit log, theme toggle)."""
+    with _make_client(tmp_path) as client:
+        html = client.get("/").text
+        for token in (
+            'id="btn-theme-toggle"',
+            'id="ocr-overview-bar"',
+            'id="btn-overview-toggle-ocr"',
+            'id="btn-overview-retry-ocr"',
+            'id="log-filter-bar"',
+            'id="log-search-input"',
+            'id="btn-copy-logs"',
+            'id="albums-search-input"',
+            'id="albums-filter-select"',
+            'id="dedup-kpi-reclaim"',
+            'id="dedup-audit-details"',
+            'id="btn-copy-redirect-uri"',
+            'id="ocr-lang-pills"',
+            'id="settings-dirty-bar"',
+            'class="settings-nav"',
+            'role="tab"',
+        ):
+            assert token in html, f"Missing {token} in index.html"
+
+        css = client.get("/static/styles.css").text
+        for token in (".settings-layout", ".sticky-save-bar", ".ocr-overview-bar", ".filter-chip", ".lang-pill"):
+            assert token in css, f"Missing {token} in styles.css"
+
+        js = client.get("/static/app.js").text
+        for token in ("withButtonLoading", "setSettingsDirty", "syncOcrLangCheckboxesFromInput", "loadDedupAudit", "activateTab"):
+            assert token in js, f"Missing {token} in app.js"
+
+
