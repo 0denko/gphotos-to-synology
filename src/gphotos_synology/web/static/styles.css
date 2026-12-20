@@ -1315,3 +1315,103 @@ input[type="checkbox"] {
   }
 }
 
+/* ==========================================================================
+   Pipeline Stage Queue Panel & DSM Confirmation Modal (Issues #29, #31, #32)
+   ========================================================================== */
+
+.progress-bar.indeterminate {
+  width: 35% !important;
+  animation: progress-slide 1.6s ease-in-out infinite;
+}
+
+@keyframes progress-slide {
+  0% { transform: translateX(-40%); }
+  50% { transform: translateX(180%); }
+  100% { transform: translateX(-40%); }
+}
+
+.queue-panel {
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--btn-radius);
+}
+
+.queue-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.queue-panel-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.queue-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.queue-stage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.queue-stage-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 6px 9px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--btn-radius);
+  font-size: 12px;
+}
+
+.queue-stage-row.is-running {
+  border-color: var(--primary);
+}
+
+.queue-stage-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.queue-stage-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+
+.confirm-modal-card {
+  max-width: 480px;
+}
+
+.confirm-object {
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-bar.indeterminate {
+    animation: none;
+  }
+}
+
+

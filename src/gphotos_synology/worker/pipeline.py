@@ -88,6 +88,13 @@ class PipelineProgress:
     next_run_at: str | None = None
     last_error: str = ""
     renewal_reminder_due: bool = False
+    # Unified progress contract (Issues #29, #31)
+    stage_started_at: str | None = None
+    elapsed_seconds: int = 0
+    batch_processed: int = 0
+    batch_total: int = 0
+    determinate: bool = True
+    last_batch_summary: str = ""
     # Live worker telemetry (rolling rate, ETA, CPU usage, indexer politeness)
     items_per_min: float = 0.0
     eta_seconds: int | None = None
@@ -101,6 +108,10 @@ class PipelineProgress:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+_VALID_STAGE_PRIORITIES = ("balanced", "ocr_first", "albums_first")
+_PROGRESS_RATE_STATES = frozenset({"indexing_nas", "importing", "syncing_albums", "ocr"})
 
 
 class MigrationPipeline:
@@ -137,9 +148,28 @@ class MigrationPipeline:
         }
         self._rate_samples: deque[tuple[float, int]] = deque()
         self._rate_phase_key: tuple[str, str] = ("idle", "")
+        self._stage_started_mono: float | None = None
         self._last_cpu_wall = time.monotonic()
         self._last_cpu_proc = _process_cpu_seconds()
         self._inbox_scanner = LocalInboxScanner(self.config_manager.settings)
+
+    def get_stage_priority(self) -> str:
+        raw = str(self.db.get_state("stage_priority", "balanced") or "balanced").strip().lower()
+        return raw if raw in _VALID_STAGE_PRIORITIES else "balanced"
+
+    def set_stage_priority(self, priority: str) -> str:
+        clean = str(priority or "balanced").strip().lower()
+        if clean not in _VALID_STAGE_PRIORITIES:
+            raise ValueError(f"Invalid priority {priority!r}; expected one of {_VALID_STAGE_PRIORITIES}")
+        self.db.set_state("stage_priority", clean)
+        return clean
+
+    def is_album_sync_paused(self) -> bool:
+        return self.db.get_state("album_sync_paused", "false") == "true"
+
+    def set_album_sync_paused(self, paused: bool) -> bool:
+        self.db.set_state("album_sync_paused", "true" if paused else "false")
+        return bool(paused)
 
     def _sample_cpu_locked(self, now: float) -> None:
         dt = now - self._last_cpu_wall
@@ -167,8 +197,21 @@ class MigrationPipeline:
             self._rate_phase_key = phase_key
             self._progress.items_per_min = 0.0
             self._progress.eta_seconds = None
+            if self._progress.state in _PROGRESS_RATE_STATES:
+                self._stage_started_mono = now
+                self._progress.stage_started_at = utc_now_iso()
+                self._progress.elapsed_seconds = 0
+            else:
+                self._stage_started_mono = None
+                self._progress.stage_started_at = None
+                self._progress.elapsed_seconds = 0
 
-        if self._progress.state not in {"indexing_nas", "importing"} or total <= 0:
+        if self._stage_started_mono is not None and self._progress.state in _PROGRESS_RATE_STATES:
+            self._progress.elapsed_seconds = max(0, int(now - self._stage_started_mono))
+
+        self._progress.determinate = total > 0
+
+        if self._progress.state not in _PROGRESS_RATE_STATES or total <= 0:
             self._progress.items_per_min = 0.0
             self._progress.eta_seconds = None
             return
@@ -197,8 +240,186 @@ class MigrationPipeline:
 
     def get_progress(self) -> dict[str, Any]:
         with self._progress_lock:
-            self._sample_cpu_locked(time.monotonic())
+            now = time.monotonic()
+            if self._stage_started_mono is not None and self._progress.state in _PROGRESS_RATE_STATES:
+                self._progress.elapsed_seconds = max(0, int(now - self._stage_started_mono))
+            self._sample_cpu_locked(now)
             return self._progress.to_dict()
+
+    def get_queue_snapshot(
+        self,
+        *,
+        is_paused: bool = False,
+        dedup_state: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Build a cohesive pipeline stage queue & progress snapshot (Issues #29, #31)."""
+        settings = self.config_manager.settings
+        prog = self.get_progress()
+        stats = self.db.get_stats()
+        ocr_stats = stats.get("ocr") or {}
+        priority = self.get_stage_priority()
+        album_paused = self.is_album_sync_paused()
+        active_state = str(prog.get("state") or "idle")
+
+        album_synced = int(stats.get("synced_album_items") or 0)
+        album_pending = int(stats.get("pending_album_items") or 0)
+        album_total = album_synced + album_pending
+
+        ocr_total = int(ocr_stats.get("total") or 0)
+        ocr_done = (
+            int(ocr_stats.get("done") or 0)
+            + int(ocr_stats.get("api_only") or 0)
+            + int(ocr_stats.get("empty") or 0)
+            + int(ocr_stats.get("skipped") or 0)
+        )
+        ocr_errors = int(ocr_stats.get("errors") or 0)
+        ocr_pending = max(0, ocr_total - ocr_done - ocr_errors)
+
+        def _active_label(st: str) -> str:
+            return {
+                "indexing_nas": "NAS Indexing",
+                "importing": "Archive Import",
+                "downloading": "Archive Download",
+                "extracting": "Archive Extraction",
+                "scanning": "Library Scan",
+                "syncing_albums": "Album Sync",
+                "ocr": "Offline OCR",
+            }.get(st, st)
+
+        # 1. Index NAS
+        idx_state = "running" if active_state == "indexing_nas" else ("paused" if is_paused else "done")
+        idx_stage = {
+            "id": "index_nas",
+            "label": "1. Index NAS Library",
+            "state": idx_state,
+            "done": int(prog["processed_files"]) if active_state == "indexing_nas" else int(stats.get("total_media") or 0),
+            "total": int(prog["total_files"]) if active_state == "indexing_nas" else int(stats.get("total_media") or 0),
+            "batch_done": 0,
+            "batch_total": 0,
+            "rate_per_min": float(prog["items_per_min"]) if active_state == "indexing_nas" else 0.0,
+            "eta_seconds": prog["eta_seconds"] if active_state == "indexing_nas" else None,
+            "elapsed_seconds": int(prog["elapsed_seconds"]) if active_state == "indexing_nas" else 0,
+            "errors": 0,
+            "determinate": True,
+            "waiting_reason": "Worker paused by user" if is_paused else "",
+        }
+
+        # 2. Album Sync
+        if not settings.synology_api_enabled:
+            alb_state = "disabled"
+            alb_wait = "Synology Photos API disabled in Settings"
+        elif album_paused:
+            alb_state = "paused"
+            alb_wait = "Album sync paused by user"
+        elif active_state == "syncing_albums":
+            alb_state = "running"
+            alb_wait = ""
+        elif is_paused:
+            alb_state = "paused"
+            alb_wait = "Worker paused by user"
+        elif album_pending > 0:
+            alb_state = "queued"
+            if active_state not in {"idle", "paused", "error"}:
+                alb_wait = f"Waiting for {_active_label(active_state)} slice to finish"
+            elif priority == "ocr_first" and settings.ocr_enabled and ocr_pending > 0:
+                alb_wait = "Queued after Offline OCR (OCR First priority)"
+            else:
+                alb_wait = "Queued for next bounded slice (250 items/cycle)"
+        else:
+            alb_state = "done"
+            alb_wait = ""
+
+        alb_stage = {
+            "id": "sync_albums",
+            "label": "2. Synology Album Sync",
+            "state": alb_state,
+            "done": int(prog["processed_files"]) if active_state == "syncing_albums" else album_synced,
+            "total": int(prog["total_files"]) if active_state == "syncing_albums" else album_total,
+            "batch_done": int(prog["batch_processed"]) if active_state == "syncing_albums" else 0,
+            "batch_total": int(prog["batch_total"]) if active_state == "syncing_albums" else 0,
+            "rate_per_min": float(prog["items_per_min"]) if active_state == "syncing_albums" else 0.0,
+            "eta_seconds": prog["eta_seconds"] if active_state == "syncing_albums" else None,
+            "elapsed_seconds": int(prog["elapsed_seconds"]) if active_state == "syncing_albums" else 0,
+            "errors": 0,
+            "determinate": album_total > 0,
+            "waiting_reason": alb_wait,
+            "last_batch_summary": str(prog.get("last_batch_summary") or ""),
+        }
+
+        # 3. Offline OCR
+        ocr_prog = self.get_ocr_progress()
+        if not settings.ocr_enabled:
+            ocr_state = "disabled"
+            ocr_wait = "Offline OCR disabled in Settings"
+        elif active_state == "ocr":
+            ocr_state = "running"
+            ocr_wait = ""
+        elif is_paused:
+            ocr_state = "paused"
+            ocr_wait = "Worker paused by user"
+        elif ocr_pending > 0:
+            ocr_state = "queued"
+            if active_state not in {"idle", "paused", "error"}:
+                ocr_wait = f"Waiting for {_active_label(active_state)} slice to finish"
+            elif priority == "albums_first" and settings.synology_api_enabled and not album_paused and album_pending > 0:
+                ocr_wait = f"Queued after Album Sync slice ({album_pending:,} pending)"
+            else:
+                ocr_wait = "Queued for next bounded slice (newest photos first)"
+        else:
+            ocr_state = "done"
+            ocr_wait = ""
+
+        ocr_stage = {
+            "id": "ocr",
+            "label": "3. Offline OCR & Tagging",
+            "state": ocr_state,
+            "done": ocr_done,
+            "total": ocr_total,
+            "batch_done": int(ocr_prog.get("processed") or 0) if active_state == "ocr" else 0,
+            "batch_total": int(ocr_prog.get("total") or 0) if active_state == "ocr" else 0,
+            "rate_per_min": float(ocr_prog.get("rate_per_min") or prog.get("items_per_min") or 0.0)
+            if active_state == "ocr"
+            else 0.0,
+            "eta_seconds": ocr_prog.get("eta_seconds") if active_state == "ocr" else None,
+            "elapsed_seconds": int(prog["elapsed_seconds"]) if active_state == "ocr" else 0,
+            "errors": ocr_errors,
+            "determinate": ocr_total > 0,
+            "waiting_reason": ocr_wait,
+        }
+
+        # 4. Deduplicated End State (always user-approved)
+        ds = dedup_state or {"state": "idle"}
+        d_raw = str(ds.get("state") or "idle")
+        dedup_stage = {
+            "id": "dedup",
+            "label": "4. Deduplicated End State",
+            "state": "running" if d_raw == "running" else ("done" if d_raw == "completed" else "ready"),
+            "done": int(ds.get("done") or 0),
+            "total": int(ds.get("total") or 0),
+            "batch_done": 0,
+            "batch_total": 0,
+            "rate_per_min": 0.0,
+            "eta_seconds": None,
+            "elapsed_seconds": 0,
+            "errors": int(ds.get("errors") or 0),
+            "determinate": int(ds.get("total") or 0) > 0,
+            "waiting_reason": (
+                "Stopped early by user"
+                if d_raw == "stopped"
+                else ("Manual dry-run review & approval in Quality Upgrades tab" if d_raw == "idle" else "")
+            ),
+        }
+
+        stages = [idx_stage, alb_stage, ocr_stage, dedup_stage]
+        if priority == "ocr_first":
+            stages = [idx_stage, ocr_stage, alb_stage, dedup_stage]
+
+        return {
+            "priority": priority,
+            "album_sync_paused": album_paused,
+            "worker_paused": is_paused,
+            "stages": stages,
+        }
 
     def get_ocr_progress(self) -> dict[str, Any]:
         with self._progress_lock:
@@ -342,8 +563,16 @@ class MigrationPipeline:
             "errors": scan_res.errors,
         }
 
-    def run_cycle(self) -> dict[str, Any]:
-        """Execute one complete indexing, polling, ingestion, and album-sync cycle."""
+    def run_cycle(
+        self,
+        *,
+        stop_event: threading.Event | None = None,
+        pause_check: Callable[[], bool] | None = None,
+        album_slice_items: int = 250,
+        album_slice_seconds: float = 30.0,
+        ocr_slice_items: int = 25,
+    ) -> dict[str, Any]:
+        """Execute one bounded indexing, polling, ingestion, album-sync, and OCR cycle."""
         with self._op_lock:
             settings = self.config_manager.settings
             self._inbox_scanner.settings = settings
@@ -352,8 +581,15 @@ class MigrationPipeline:
                 "inbox_processed": 0,
                 "gdrive_processed": 0,
                 "albums_synced": 0,
+                "ocr_processed": 0,
                 "errors": 0,
             }
+
+            def _should_stop() -> bool:
+                return bool(
+                    (stop_event is not None and stop_event.is_set())
+                    or (pause_check is not None and pause_check())
+                )
 
             self._set_progress(
                 state="scanning",
@@ -362,6 +598,8 @@ class MigrationPipeline:
                 download_pct=0.0,
                 processed_files=0,
                 total_files=0,
+                batch_processed=0,
+                batch_total=0,
                 last_error="",
             )
 
@@ -370,7 +608,7 @@ class MigrationPipeline:
                 self.recover_in_progress_upgrades()
 
                 # 0. Incrementally index existing NAS photos (isolated so a bad dir doesn't abort cycle)
-                if settings.auto_index_existing_photos:
+                if settings.auto_index_existing_photos and not _should_stop():
                     try:
                         index_stats = self.index_existing_library()
                         summary["existing_newly_indexed"] = index_stats["newly_indexed"]
@@ -382,50 +620,73 @@ class MigrationPipeline:
                         summary["errors"] += 1
 
                 # 1. Process local watched inbox archives
-                ready_inbox = self._inbox_scanner.scan_ready_archives()
-                for item in ready_inbox:
-                    existing = self.db.get_archive_by_source("inbox", item.source_id)
-                    if existing and existing["status"] == "completed":
-                        continue
-                    ok = self._process_inbox_archive(item)
-                    if ok:
-                        summary["inbox_processed"] += 1
-                    else:
-                        summary["errors"] += 1
-
-                # 2. Poll Google Drive if connected
-                gdrive = GoogleDriveClient(settings)
-                if gdrive.is_connected():
-                    self._set_progress(state="scanning", current_step="Checking Google Drive Takeout folder")
-                    try:
-                        drive_items = gdrive.list_takeout_archives()
-                    except Exception as exc:
-                        err_msg = f"Google Drive poll failed: {exc}"
-                        self._log("ERROR", "gdrive", err_msg)
-                        self._set_progress(last_error=err_msg)
-                        Notifier(settings).send_async("Google Drive Poll Error", err_msg, level="error")
-                        summary["errors"] += 1
-                        drive_items = []
-
-                    for item in drive_items:
-                        existing = self.db.get_archive_by_source("gdrive", item.file_id)
+                if not _should_stop():
+                    ready_inbox = self._inbox_scanner.scan_ready_archives()
+                    for item in ready_inbox:
+                        if _should_stop():
+                            break
+                        existing = self.db.get_archive_by_source("inbox", item.source_id)
                         if existing and existing["status"] == "completed":
                             continue
-                        ok = self._process_gdrive_archive(gdrive, item)
+                        ok = self._process_inbox_archive(item)
                         if ok:
-                            summary["gdrive_processed"] += 1
+                            summary["inbox_processed"] += 1
                         else:
                             summary["errors"] += 1
 
-                # 3. Optional Synology Photos DSM 7 API album sync
-                if settings.synology_api_enabled:
-                    synced_count = self.sync_pending_albums()
+                # 2. Poll Google Drive if connected
+                if not _should_stop():
+                    gdrive = GoogleDriveClient(settings)
+                    if gdrive.is_connected():
+                        self._set_progress(state="scanning", current_step="Checking Google Drive Takeout folder")
+                        try:
+                            drive_items = gdrive.list_takeout_archives()
+                        except Exception as exc:
+                            err_msg = f"Google Drive poll failed: {exc}"
+                            self._log("ERROR", "gdrive", err_msg)
+                            self._set_progress(last_error=err_msg)
+                            Notifier(settings).send_async("Google Drive Poll Error", err_msg, level="error")
+                            summary["errors"] += 1
+                            drive_items = []
+
+                        for item in drive_items:
+                            if _should_stop():
+                                break
+                            existing = self.db.get_archive_by_source("gdrive", item.file_id)
+                            if existing and existing["status"] == "completed":
+                                continue
+                            ok = self._process_gdrive_archive(gdrive, item)
+                            if ok:
+                                summary["gdrive_processed"] += 1
+                            else:
+                                summary["errors"] += 1
+
+                # 3. Bounded Album Sync & Offline OCR slices in configured priority order
+                priority = self.get_stage_priority()
+                album_paused = self.is_album_sync_paused()
+
+                def _run_albums_slice() -> None:
+                    if not settings.synology_api_enabled or album_paused or _should_stop():
+                        return
+                    limit = 500 if priority == "albums_first" else album_slice_items
+                    synced_count = self.sync_pending_albums(
+                        stop_event=stop_event,
+                        pause_check=pause_check,
+                        max_items=limit,
+                        max_seconds=album_slice_seconds,
+                    )
                     summary["albums_synced"] = synced_count
 
-                # 3.5. Optional offline OCR & auto-tagging pass (isolated so errors don't abort cycle)
-                if settings.ocr_enabled:
+                def _run_ocr_slice() -> None:
+                    if not settings.ocr_enabled or _should_stop():
+                        return
+                    limit = max(ocr_slice_items, 50) if priority == "ocr_first" else ocr_slice_items
                     try:
-                        ocr_stats = self.run_ocr_pass()
+                        ocr_stats = self.run_ocr_pass(
+                            stop_event=stop_event,
+                            pause_check=pause_check,
+                            max_items=limit,
+                        )
                         summary["ocr_processed"] = ocr_stats["processed"]
                     except Exception as exc:
                         err_msg = f"OCR pass failed: {exc}"
@@ -433,13 +694,27 @@ class MigrationPipeline:
                         self._set_progress(last_error=err_msg)
                         summary["errors"] += 1
 
+                if priority == "ocr_first":
+                    _run_ocr_slice()
+                    _run_albums_slice()
+                else:
+                    _run_albums_slice()
+                    _run_ocr_slice()
+
                 # 4. Annual Google Takeout renewal check
                 self._check_renewal_reminder()
 
+                final_state = "paused" if (pause_check is not None and pause_check()) else "idle"
                 self._set_progress(
-                    state="idle",
+                    state=final_state,
                     current_archive="",
-                    current_step="Idle — waiting for next scheduled poll",
+                    current_step=(
+                        "Worker paused by user"
+                        if final_state == "paused"
+                        else "Idle — waiting for next scheduled poll"
+                    ),
+                    batch_processed=0,
+                    batch_total=0,
                     last_run_at=utc_now_iso(),
                 )
             except Exception as exc:
@@ -1244,19 +1519,41 @@ class MigrationPipeline:
                     purged += 1
             return purged
 
-    def sync_pending_albums(self) -> int:
-        """Sync pending Takeout album memberships into Synology Photos via DSM 7 API."""
+    def sync_pending_albums(
+        self,
+        *,
+        stop_event: threading.Event | None = None,
+        pause_check: Callable[[], bool] | None = None,
+        max_items: int = 500,
+        max_seconds: float | None = None,
+    ) -> int:
+        """Sync a bounded batch of pending album memberships into Synology Photos with live progress."""
         settings = self.config_manager.settings
-        if not settings.synology_api_enabled:
+        if not settings.synology_api_enabled or self.is_album_sync_paused():
             return 0
 
-        pending = self.db.get_pending_album_memberships(limit=500)
+        pending = self.db.get_pending_album_memberships(limit=max(1, int(max_items)))
         if not pending:
             return 0
 
+        stats_before = self.db.get_stats()
+        base_synced = int(stats_before.get("synced_album_items") or 0)
+        pending_total_all = int(stats_before.get("pending_album_items") or len(pending))
+        overall_total = max(base_synced + len(pending), base_synced + pending_total_all)
+        batch_total = len(pending)
+        started_mono = time.monotonic()
+
         self._set_progress(
             state="syncing_albums",
-            current_step=f"Syncing {len(pending)} pending album item(s) to Synology Photos",
+            current_archive="",
+            processed_files=base_synced,
+            total_files=overall_total,
+            batch_processed=0,
+            batch_total=batch_total,
+            current_step=(
+                f"Syncing albums: {base_synced:,}/{overall_total:,} overall "
+                f"(batch 0/{batch_total:,})"
+            ),
         )
 
         # Group by album_id
@@ -1265,9 +1562,25 @@ class MigrationPipeline:
             grouped.setdefault(int(row["album_id"]), []).append(row)
 
         synced_total = 0
+        batch_seen = 0
+        waiting_index = 0
+        stopped_early = False
+
+        def _should_stop() -> bool:
+            if stop_event is not None and stop_event.is_set():
+                return True
+            if pause_check is not None and pause_check():
+                return True
+            if self.is_album_sync_paused():
+                return True
+            return bool(max_seconds is not None and (time.monotonic() - started_mono) >= max_seconds)
+
         try:
             with self._synology_client_factory(settings) as syno:
                 for album_id, items in grouped.items():
+                    if _should_stop():
+                        stopped_early = True
+                        break
                     album_name = str(items[0]["album_name"])
                     syno_album_id = items[0]["synology_album_id"]
                     if syno_album_id is None:
@@ -1276,6 +1589,9 @@ class MigrationPipeline:
 
                     resolved_pairs: list[tuple[int, int]] = []
                     for row in items:
+                        if _should_stop():
+                            stopped_early = True
+                            break
                         media_id = int(row["media_id"])
                         syno_item_id = row["synology_item_id"]
                         if syno_item_id is None:
@@ -1292,8 +1608,31 @@ class MigrationPipeline:
                                 error="Waiting for Synology Photos to index file",
                                 increment_retry=False,
                             )
+                            waiting_index += 1
                         else:
                             resolved_pairs.append((media_id, int(syno_item_id)))
+
+                        batch_seen += 1
+                        if batch_seen % 10 == 0 or batch_seen == batch_total:
+                            self._set_progress(
+                                processed_files=base_synced + synced_total,
+                                total_files=overall_total,
+                                batch_processed=batch_seen,
+                                batch_total=batch_total,
+                                current_step=(
+                                    f"Syncing albums: {base_synced + synced_total:,}/{overall_total:,} overall "
+                                    f"(batch {batch_seen:,}/{batch_total:,} · {album_name})"
+                                ),
+                            )
+                        if batch_seen % 50 == 0:
+                            self._log(
+                                "INFO",
+                                "synology-api",
+                                (
+                                    f"Album sync progress: {base_synced + synced_total:,}/{overall_total:,} "
+                                    f"(batch {batch_seen:,}/{batch_total:,}, {waiting_index} waiting for DSM index)"
+                                ),
+                            )
 
                     if resolved_pairs:
                         syno.add_items_to_album(
@@ -1303,13 +1642,35 @@ class MigrationPipeline:
                         for media_id, _syno_id in resolved_pairs:
                             self.db.mark_album_membership(album_id, media_id, status="synced")
                             synced_total += 1
+                        self._set_progress(
+                            processed_files=base_synced + synced_total,
+                            total_files=overall_total,
+                            batch_processed=batch_seen,
+                            batch_total=batch_total,
+                            current_step=(
+                                f"Syncing albums: {base_synced + synced_total:,}/{overall_total:,} overall "
+                                f"(batch {batch_seen:,}/{batch_total:,})"
+                            ),
+                        )
 
-            if synced_total > 0:
-                self._log("INFO", "synology-api", f"Synced {synced_total} photo(s) into Synology Photos albums")
+            summary_str = (
+                f"Batch: {synced_total:,} synced, {waiting_index:,} waiting for DSM index"
+                + (" (slice paused/yielded)" if stopped_early else "")
+            )
+            self._set_progress(last_batch_summary=summary_str)
+            if synced_total > 0 or waiting_index > 0:
+                self._log(
+                    "INFO",
+                    "synology-api",
+                    (
+                        f"Synced {synced_total} photo(s) into Synology Photos albums "
+                        f"({base_synced + synced_total:,}/{overall_total:,} overall; {waiting_index} waiting)"
+                    ),
+                )
         except Exception as exc:
             err_msg = f"Synology Photos album sync failed: {exc}"
             self._log("ERROR", "synology-api", err_msg)
-            self._set_progress(last_error=err_msg)
+            self._set_progress(last_error=err_msg, last_batch_summary=f"Error: {exc}")
 
         return synced_total
 

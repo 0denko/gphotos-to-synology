@@ -139,9 +139,27 @@
           <div id="worker-telemetry" class="telemetry-row">
             <span id="telemetry-rate" class="pill pill-muted hidden">Rate: --</span>
             <span id="telemetry-eta" class="pill pill-muted hidden">ETA: --</span>
+            <span id="telemetry-elapsed" class="pill pill-muted hidden">Elapsed: --</span>
             <span id="telemetry-cpu" class="pill pill-muted">CPU: --</span>
             <span id="telemetry-workers" class="pill pill-muted hidden">Workers: --</span>
             <span id="telemetry-throttled" class="pill pill-warn hidden">Throttled (NAS Busy)</span>
+          </div>
+          <div id="pipeline-queue-panel" class="queue-panel">
+            <div class="queue-panel-head">
+              <span class="queue-panel-title">Pipeline Stage Queue</span>
+              <div class="queue-controls">
+                <label for="queue-priority-select" class="muted" style="font-size:12px;">Order:</label>
+                <select id="queue-priority-select" class="filter-select" aria-label="Pipeline stage priority">
+                  <option value="balanced">Balanced (Slices)</option>
+                  <option value="ocr_first">Prioritize OCR First</option>
+                  <option value="albums_first">Prioritize Albums First</option>
+                </select>
+                <button id="btn-toggle-album-sync" class="btn btn-sm btn-secondary" type="button">
+                  Pause Album Sync
+                </button>
+              </div>
+            </div>
+            <div id="pipeline-queue-list" class="queue-stage-list"></div>
           </div>
           <div id="ocr-overview-bar" class="ocr-overview-bar hidden">
             <div class="ocr-overview-info">
@@ -314,6 +332,9 @@
               </label>
               <button id="btn-dedup-execute" class="btn btn-danger" type="button" disabled>
                 Execute Approved Plan
+              </button>
+              <button id="btn-dedup-stop" class="btn btn-secondary hidden" type="button">
+                Stop Deduplication
               </button>
             </div>
             <div id="dedup-exec-status" class="muted" style="margin-top:10px;"></div>
@@ -913,6 +934,27 @@
             </thead>
             <tbody id="profiles-tbody"></tbody>
           </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- DSM DESTRUCTIVE ACTION CONFIRMATION MODAL (Issue #32) -->
+    <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+      <div class="modal-card confirm-modal-card">
+        <div class="card-header">
+          <div>
+            <h2 id="confirm-modal-title">Confirm Action</h2>
+            <span id="confirm-modal-reversibility" class="pill pill-warn">Irreversible</span>
+          </div>
+          <button id="btn-confirm-cancel-x" class="btn btn-sm btn-secondary" type="button" aria-label="Close">Close</button>
+        </div>
+        <div class="confirm-body">
+          <p id="confirm-modal-object" class="confirm-object"></p>
+          <div id="confirm-modal-consequence" class="banner banner-warn" style="display:block;margin:8px 0 0;"></div>
+        </div>
+        <div class="inline-actions" style="justify-content:flex-end;margin-top:14px;">
+          <button id="btn-confirm-cancel" class="btn btn-secondary" type="button">Cancel</button>
+          <button id="btn-confirm-ok" class="btn btn-danger" type="button">Confirm</button>
         </div>
       </div>
     </div>

@@ -55,8 +55,18 @@ class MobileTokenCreateRequest(BaseModel):
     label: str = ""
 
 
+class QueueControlPayload(BaseModel):
+    priority: str | None = None
+    album_sync_paused: bool | None = None
+
+
 def create_api_router() -> APIRouter:
+    import threading as _threading
+
     router = APIRouter(prefix="/api", tags=["migrator"])
+    _dedup_lock = _threading.Lock()
+    _dedup_states: dict[str, dict[str, Any]] = {}
+    _dedup_stops: dict[str, _threading.Event] = {}
 
     def _app_ctx(request: Request):
         return request.app.state.ctx
@@ -222,9 +232,16 @@ def create_api_router() -> APIRouter:
         settings = pctx.config_manager.settings
         gdrive = GoogleDriveClient(settings)
         conn_status = gdrive.connection_status()
+        with _dedup_lock:
+            dedup_st = dict(_dedup_states.get(pctx.profile.id, {"state": "idle"}))
         return {
             "profile": pctx.profile.model_dump(mode="json"),
             "progress": pctx.pipeline.get_progress(),
+            "queue": pctx.pipeline.get_queue_snapshot(
+                is_paused=app_ctx.scheduler.is_paused,
+                dedup_state=dedup_st,
+            ),
+            "ocr_enabled": bool(settings.ocr_enabled),
             "stats": pctx.db.get_stats(),
             "worker_running": app_ctx.scheduler.is_running,
             "worker_paused": app_ctx.scheduler.is_paused,
@@ -787,14 +804,40 @@ def create_api_router() -> APIRouter:
         return {"ok": True, "id": clean_id}
 
     # ------------------------------------------------------------------
-    # Deduplicated End-State Planner & Safe Executor (Issue #22)
     # ------------------------------------------------------------------
-    import threading as _threading
+    # Pipeline Queue Controls (Issues #29, #31)
+    # ------------------------------------------------------------------
+    @router.post("/actions/queue-control")
+    def update_queue_control(
+        request: Request,
+        payload: QueueControlPayload,
+        profile: str | None = None,
+    ) -> dict[str, Any]:
+        app_ctx = _app_ctx(request)
+        pctx = _profile_ctx(request, profile)
+        if payload.priority is not None:
+            try:
+                pctx.pipeline.set_stage_priority(payload.priority)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            pctx.db.log_event("INFO", "queue", f"Pipeline stage priority set to '{pctx.pipeline.get_stage_priority()}'")
+        if payload.album_sync_paused is not None:
+            paused = pctx.pipeline.set_album_sync_paused(payload.album_sync_paused)
+            pctx.db.log_event("INFO", "queue", f"Album sync {'paused' if paused else 'resumed'} by user")
+        with _dedup_lock:
+            dedup_st = dict(_dedup_states.get(pctx.profile.id, {"state": "idle"}))
+        return {
+            "ok": True,
+            "queue": pctx.pipeline.get_queue_snapshot(
+                is_paused=app_ctx.scheduler.is_paused,
+                dedup_state=dedup_st,
+            ),
+        }
 
+    # ------------------------------------------------------------------
+    # Deduplicated End-State Planner & Safe Executor (Issues #22, #32)
+    # ------------------------------------------------------------------
     from gphotos_synology.synology.dedup_endstate import build_dedup_plan, execute_dedup_plan
-
-    _dedup_lock = _threading.Lock()
-    _dedup_states: dict[str, dict[str, Any]] = {}
 
     @router.get("/dedup/plan")
     def get_dedup_plan(request: Request, profile: str | None = None) -> dict[str, Any]:
@@ -819,6 +862,19 @@ def create_api_router() -> APIRouter:
         pctx = _profile_ctx(request, profile)
         entries = pctx.db.list_dedup_audit_log(limit=min(max(1, limit), 500), run_id=run_id)
         return {"ok": True, "entries": entries}
+
+    @router.post("/dedup/stop")
+    def stop_dedup_execution(request: Request, profile: str | None = None) -> dict[str, Any]:
+        pctx = _profile_ctx(request, profile)
+        with _dedup_lock:
+            ev = _dedup_stops.get(pctx.profile.id)
+            if ev is not None:
+                ev.set()
+            cur = _dedup_states.get(pctx.profile.id, {})
+            running = cur.get("state") == "running"
+        if running:
+            pctx.db.log_event("INFO", "dedup", "Stop requested for in-progress deduplication run")
+        return {"ok": True, "stopping": running}
 
     @router.post("/dedup/execute")
     def start_dedup_execution(
@@ -847,10 +903,20 @@ def create_api_router() -> APIRouter:
                 ),
             )
 
+        # Safety cohesion (#32): acquire pipeline._op_lock so dedup never races with indexing/importing/OCR
+        if not pctx.pipeline._op_lock.acquire(blocking=False):
+            raise HTTPException(
+                status_code=409,
+                detail="Background pipeline is currently busy; pause the worker or wait for the active stage to finish before running deduplication.",
+            )
+
+        stop_ev = _threading.Event()
         with _dedup_lock:
             cur = _dedup_states.get(pctx.profile.id, {})
             if cur.get("state") == "running":
+                pctx.pipeline._op_lock.release()
                 raise HTTPException(status_code=409, detail="A deduplication run is already in progress.")
+            _dedup_stops[pctx.profile.id] = stop_ev
             _dedup_states[pctx.profile.id] = {
                 "state": "running",
                 "plan_hash": clean_hash,
@@ -870,15 +936,17 @@ def create_api_router() -> APIRouter:
                     pctx.db,
                     expected_plan_hash=clean_hash,
                     on_progress=_on_prog,
+                    stop_event=stop_ev,
                 )
                 res_dict = res.to_dict()
+                final_state = "stopped" if res.stopped_early else "completed"
                 with _dedup_lock:
-                    _dedup_states[pctx.profile.id] = {"state": "completed", **res_dict}
+                    _dedup_states[pctx.profile.id] = {"state": final_state, **res_dict}
                 pctx.db.log_event(
                     "INFO",
                     "dedup",
                     (
-                        f"Deduplication run {res.run_id} finished: {res.moves_completed} merged, "
+                        f"Deduplication run {res.run_id} {final_state}: {res.moves_completed} merged, "
                         f"{res.variant_dups_removed} variant dups removed, "
                         f"{res.variant_dirs_removed} variant dirs removed, "
                         f"{res.hardlinks_created} hardlinks created, "
@@ -895,12 +963,54 @@ def create_api_router() -> APIRouter:
                     }
                 pctx.db.log_event("ERROR", "dedup", f"Deduplication failed: {exc}")
                 raise
+            finally:
+                pctx.pipeline._op_lock.release()
 
         if payload.sync:
             res_dict = _run_job()
             return {"ok": True, "state": "completed", "result": res_dict}
 
-        t = _threading.Thread(target=_run_job, name=f"dedup-{pctx.profile.id}", daemon=True)
+        # Note: RLock is thread-owned, so release on request thread and re-acquire inside worker thread.
+        pctx.pipeline._op_lock.release()
+
+        def _run_job_locked() -> None:
+            with pctx.pipeline._op_lock:
+                _run_job_inner()
+
+        def _run_job_inner() -> None:
+            try:
+                res = execute_dedup_plan(
+                    pctx.config_manager.settings.photos_dir,
+                    pctx.db,
+                    expected_plan_hash=clean_hash,
+                    on_progress=_on_prog,
+                    stop_event=stop_ev,
+                )
+                res_dict = res.to_dict()
+                final_state = "stopped" if res.stopped_early else "completed"
+                with _dedup_lock:
+                    _dedup_states[pctx.profile.id] = {"state": final_state, **res_dict}
+                pctx.db.log_event(
+                    "INFO",
+                    "dedup",
+                    (
+                        f"Deduplication run {res.run_id} {final_state}: {res.moves_completed} merged, "
+                        f"{res.variant_dups_removed} variant dups removed, "
+                        f"{res.variant_dirs_removed} variant dirs removed, "
+                        f"{res.hardlinks_created} hardlinks created, "
+                        f"{res.bytes_reclaimed} bytes reclaimed, {res.aborted_items} aborted"
+                    ),
+                )
+            except Exception as exc:
+                with _dedup_lock:
+                    _dedup_states[pctx.profile.id] = {
+                        "state": "error",
+                        "plan_hash": clean_hash,
+                        "error": str(exc),
+                    }
+                pctx.db.log_event("ERROR", "dedup", f"Deduplication failed: {exc}")
+
+        t = _threading.Thread(target=_run_job_locked, name=f"dedup-{pctx.profile.id}", daemon=True)
         t.start()
         return {"ok": True, "state": "running", "plan_hash": clean_hash}
 

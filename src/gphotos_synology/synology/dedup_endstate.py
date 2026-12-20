@@ -398,6 +398,12 @@ def build_dedup_plan(photos_dir: Path, db: StateDB) -> DedupPlan:
         "hardlinks": len(hardlink_actions),
         "bytes": total_bytes,
         "variant_dirs": variant_dirs_to_remove,
+        "variant_actions": sorted(
+            (a.action, a.source_rel_path, a.target_rel_path, a.sha256) for a in variant_actions
+        ),
+        "hardlink_actions": sorted(
+            (h.canonical_rel_path, h.target_rel_path, h.sha256) for h in hardlink_actions
+        ),
     }
     plan_hash = hashlib.sha256(
         json.dumps(fingerprint_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
