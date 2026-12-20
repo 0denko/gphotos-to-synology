@@ -245,3 +245,141 @@ def test_issue_32_dedup_op_lock_conflict_queue_control_and_confirm_modal(tmp_pat
         js = client.get("/static/app.js").text
         assert "confirmAction" in js
         assert "renderPipelineQueue" in js
+
+
+def test_issue_31_album_sync_prioritizes_ready_synology_item_ids_over_unresolved(tmp_path: Path) -> None:
+    """Items that already have synology_item_id sync before unresolved items (no head-of-line blocking)."""
+    cm = _make_settings(tmp_path)
+    db = StateDB(cm.settings.db_path)
+
+    class _SlowUnresolvedClient(_FakeSynoPhotosClient):
+        def resolve_item_id(self, _rel_path: str) -> int | None:
+            return None  # unresolved items stay pending
+
+    pipe = MigrationPipeline(cm, db, synology_client_factory=_SlowUnresolvedClient)
+
+    # Insert 5 UNRESOLVED items first (lower IDs)
+    for i in range(5):
+        mid = db.upsert_existing_nas_media(
+            sha256=f"{i:064x}",
+            pixel_sha256="",
+            dhash="",
+            filename=f"unres_{i}.jpg",
+            dest_rel_path=f"2026/01/unres_{i}.jpg",
+            file_size=1024,
+            file_mtime_ns=1_700_000_000_000_000_000 + i,
+            taken_at="2026-01-01T00:00:00+00:00",
+        )
+        db.add_media_to_album("AlbumA", mid)
+
+    # Insert 5 READY items second (higher IDs, already have synology_item_id)
+    for i in range(5, 10):
+        mid = db.upsert_existing_nas_media(
+            sha256=f"{i:064x}",
+            pixel_sha256="",
+            dhash="",
+            filename=f"ready_{i}.jpg",
+            dest_rel_path=f"2026/01/ready_{i}.jpg",
+            file_size=1024,
+            file_mtime_ns=1_700_000_000_000_000_000 + i,
+            taken_at="2026-01-01T00:00:00+00:00",
+        )
+        db.set_media_synology_id(mid, 1000 + i)
+        db.add_media_to_album("AlbumA", mid)
+
+    st_before = db.get_stats()
+    assert st_before["pending_album_ready"] == 5
+    assert st_before["pending_album_unresolved"] == 5
+
+    # Bounded slice of 5 MUST pick the 5 ready items first and sync all 5!
+    synced = pipe.sync_pending_albums(max_items=5)
+    assert synced == 5
+
+    st_after = db.get_stats()
+    assert st_after["synced_album_items"] == 5
+    assert st_after["pending_album_ready"] == 0
+    assert st_after["pending_album_unresolved"] == 5
+
+
+def test_issue_31_scheduler_reslices_backlog_promptly_without_sleeping_poll_interval(tmp_path: Path) -> None:
+    """When pending backlog remains after a bounded slice, scheduler reslices in seconds and skips full NAS index."""
+    import time
+
+    cm = _make_settings(tmp_path)
+    cm.update({"poll_interval_minutes": 60, "ocr_enabled": False, "synology_api_enabled": True})
+    db = StateDB(cm.settings.db_path)
+
+    pipe = MigrationPipeline(cm, db, synology_client_factory=_FakeSynoPhotosClient)
+    index_calls = 0
+    orig_index = pipe.index_existing_library
+
+    def _counting_index() -> dict[str, int]:
+        nonlocal index_calls
+        index_calls += 1
+        return orig_index()
+
+    pipe.index_existing_library = _counting_index  # type: ignore[method-assign]
+
+    # Seed 6 pending ready album items (real files on disk so initial NAS index keeps them)
+    img_dir = cm.settings.photos_dir / "2026" / "01"
+    img_dir.mkdir(parents=True, exist_ok=True)
+    for i in range(6):
+        fp = img_dir / f"s_{i}.jpg"
+        fp.write_bytes(f"photo-{i}".encode())
+        st = fp.stat()
+        mid = db.upsert_existing_nas_media(
+            sha256=compute_file_sha256(fp),
+            pixel_sha256="",
+            dhash="",
+            filename=fp.name,
+            dest_rel_path=f"2026/01/{fp.name}",
+            file_size=st.st_size,
+            file_mtime_ns=st.st_mtime_ns,
+            taken_at="2026-01-01T00:00:00+00:00",
+        )
+        db.set_media_synology_id(mid, 2000 + i)
+        db.add_media_to_album("SliceAlbum", mid)
+
+    orig_sync = pipe.sync_pending_albums
+    pipe.sync_pending_albums = lambda **kw: orig_sync(**{**kw, "max_items": 2})  # type: ignore[method-assign]
+
+    sched = BackgroundScheduler(
+        cm,
+        db,
+        pipe,
+        backlog_slice_delay_seconds=0.05,
+        initial_delay_seconds=0.0,
+    )
+    sched.start()
+    try:
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            if db.get_stats()["synced_album_items"] >= 6:
+                break
+            time.sleep(0.05)
+        assert db.get_stats()["synced_album_items"] == 6
+        assert index_calls == 1, f"Expected full NAS index once (initial poll), got {index_calls}"
+    finally:
+        sched.stop()
+
+
+def test_issue_31_synology_item_edit_retries_version_on_103() -> None:
+    """SynologyPhotosClient.update_item_description falls back to version=2 when version=1 returns code=103."""
+    from gphotos_synology.synology.photos_api import SynologyAPIError, SynologyPhotosClient
+
+    client = SynologyPhotosClient(Settings(synology_url="https://127.0.0.1:5001"))
+    calls: list[int] = []
+
+    def _fake_entry(api: str, method: str, version: int = 1, **_kw: Any) -> dict[str, Any]:
+        calls.append(version)
+        if version == 1:
+            raise SynologyAPIError(f"{api}.{method} failed with Synology error code 103", code=103)
+        return {}
+
+    client._entry_request = _fake_entry  # type: ignore[method-assign]
+    client.update_item_description(99, "[OCR] receipt")
+    assert calls == [1, 2]
+    # Second call uses cached working version=2 directly
+    client.update_item_description(100, "[OCR] receipt 2")
+    assert calls == [1, 2, 2]
+

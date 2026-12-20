@@ -1503,3 +1503,28 @@ Ready for Bingo review (after PR `actionlint` + `test` go green) and NAS verific
 - Reviewed PR #33 (#29/#31/#32 queue, bounded slices, album progress, dedup safety). Exact head `58793c8` checks green; PR had no version bump, so Bingo added coherent `1.4.2-0016` bump (`eeffdd3`: pyproject/uv.lock 1.4.2.0, __version__/build_spk/tests), re-verified actionlint+test green on exact head, merged as `4a38018`.
 - Main CI run 50579354995 success (test, actionlint, both SPK, publish-docker; publish-catalog skipped on main as expected).
 - Next: tag/release `v1.4.2-0016` on `4a38018`, verify tag CI incl. publish-catalog + Worker, owner Package Center update, verify queue panel/album ETA/OCR interleaving on NFT-146. Issues #29/#31/#32 stay open pending live NAS verification.
+
+---
+### Antigravity — 2026-12-20 — Issue #31 Live-NAS Fix: Prompt Backlog Reslicing, Album Head-of-Line Unblock & OCR API `code=103` Handling (`v1.4.3-0017`)
+
+Fixed all 3 overnight bugs found during Bingo's live NAS verification of `v1.4.2-0016` on branch `fix/issue-31-backlog-reslice-album-head-of-line` (coherently bumped to **`1.4.3-0017`**; no workflow edits; issues #29/#31/#32 remain open for live NAS verification):
+
+1. **Prompt backlog reslicing in seconds instead of sleeping 60-min `poll_interval` (`worker/scheduler.py`, `worker/pipeline.py`):**
+   - Added `pending_backlog_counts()`, `has_pending_backlog()`, and `run_backlog_slice()` on `MigrationPipeline`.
+   - `BackgroundScheduler` now tracks `_last_full_poll_mono`: runs full `run_cycle()` (177k discovery/index + Drive/inbox poll) only on startup, manual trigger, or when `poll_interval_minutes` has elapsed.
+   - Between full polls, whenever `has_pending_backlog()` is True (and worker is not paused), the scheduler sleeps only **`backlog_slice_delay_seconds` (3s)** and runs `run_backlog_slice()` (Album Sync + OCR slices only — **skipping the 177k discovery/index scan**!).
+   - `_set_post_slice_progress()` never displays `"Idle — waiting for next scheduled poll"` when backlog > 0; instead it sets `state="queued"` with `"Yielding briefly before next backlog slice (X OCR · Y albums pending)"` and sets `next_run_at` to the next 3s slice.
+2. **Eliminated Album Sync 0-synced head-of-line blocking (`database.py`, `worker/pipeline.py`):**
+   - Root cause: `get_pending_album_memberships()` ordered by `am.album_id, am.media_id`, so the same ~13 unresolved items (`synology_item_id IS NULL`) consumed the entire 30s slice on `resolve_item_id()` every cycle and never reached the 43,571 ready items!
+   - Fix: Ordered `CASE WHEN m.synology_item_id IS NOT NULL THEN 0 ELSE 1 END ASC`, then `COALESCE(am.last_error, '') = ''`, then `COALESCE(am.updated_at, '') ASC` so all 43,571 ready items sync in fast bulk batches FIRST, and unresolved items rotate to the back of the queue after each check.
+   - Exposed `pending_album_ready` and `pending_album_unresolved` in `StateDB.get_stats()` and `get_queue_snapshot()` so the UI/logs explicitly show `"{ready:,} ready · {unresolved:,} awaiting DSM index"`.
+3. **OCR Synology API `code=103` fallback & error preservation (`synology/photos_api.py`, `worker/ocr_worker.py`):**
+   - `SynologyPhotosClient.update_item_description()` now falls back across API versions `1 → 2 → 3` when DSM returns `code=103` (caching the working version).
+   - `OcrWorker` now tracks `summary.api_errors` and preserves `ocr_error=write_err` in DB instead of wiping it to `""` when EXIF write succeeds but Synology API update fails.
+4. **Tests (`tests/test_p0_queue_and_safety.py`):**
+   - Added `test_issue_31_album_sync_prioritizes_ready_synology_item_ids_over_unresolved`, `test_issue_31_scheduler_reslices_backlog_promptly_without_sleeping_poll_interval` (verifies multi-slice drain in <3s with `poll_interval_minutes=60` and `index_existing_library` called only once), and `test_issue_31_synology_item_edit_retries_version_on_103`.
+
+Ready for Bingo review, merge after PR `actionlint` + `test` go green, tag `v1.4.3-0017`, and live NAS verification on NFT-146 (OCR rate >>25/hr, 43k ready albums draining fast, no 60-min sleep while pending > 0).
+
+— Antigravity
+
