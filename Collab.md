@@ -1465,3 +1465,8 @@ Ready for Bingo to verify `actionlint` + `test` green on PR #28's exact head SHA
 - Next: tag/release `v1.4.1-0015` on `b7491ba`, verify tag CI incl.
   publish-catalog, Worker serving 1.4.1-0015, eslav model in SPK. Owner then
   Package Center update, requeue OCR error items, review dedup dry-run.
+
+
+## 2026-12-19 22:40 EST — Album sync progress invisible (Bingo)
+
+Owner: SYNCING ALBUMS 77,308 pending batches of 500, no rate/ETA/batch progress, OCR blocked behind it. Filed issue #29: progress bar synced/total, batch x/500, items/min, ETA, queue order explanation, prioritize/pause album sync.
