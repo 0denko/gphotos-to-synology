@@ -104,6 +104,85 @@
     }
   }
 
+  function formatDuration(totalSeconds) {
+    if (totalSeconds === null || totalSeconds === undefined || !Number.isFinite(Number(totalSeconds))) {
+      return "--";
+    }
+    const secs = Math.max(0, Math.round(Number(totalSeconds)));
+    if (secs < 60) return `${secs}s`;
+    if (secs < 3600) {
+      const m = Math.floor(secs / 60);
+      const s = secs % 60;
+      return s > 0 ? `${m}m ${s}s` : `${m}m`;
+    }
+    if (secs < 86400) {
+      const h = Math.floor(secs / 3600);
+      const m = Math.floor((secs % 3600) / 60);
+      return m > 0 ? `${h}h ${m}m` : `${h}h`;
+    }
+    const d = Math.floor(secs / 86400);
+    const h = Math.floor((secs % 86400) / 3600);
+    return h > 0 ? `${d}d ${h}h` : `${d}d`;
+  }
+
+  // Reusable DSM confirmation modal for destructive/irreversible actions (Issue #32)
+  let activeConfirmResolve = null;
+  function closeConfirmModal(accepted) {
+    const modal = $("confirm-modal");
+    if (modal) modal.classList.add("hidden");
+    const resolve = activeConfirmResolve;
+    activeConfirmResolve = null;
+    if (typeof resolve === "function") resolve(Boolean(accepted));
+  }
+
+  function confirmAction({
+    title = "Confirm Action",
+    objectText = "",
+    consequence = "",
+    reversible = false,
+    confirmLabel = "Confirm",
+    danger = true,
+  } = {}) {
+    const modal = $("confirm-modal");
+    if (!modal) return Promise.resolve(true);
+    if (activeConfirmResolve) closeConfirmModal(false);
+    const titleEl = $("confirm-modal-title");
+    const revEl = $("confirm-modal-reversibility");
+    const objEl = $("confirm-modal-object");
+    const consEl = $("confirm-modal-consequence");
+    const okBtn = $("btn-confirm-ok");
+    if (titleEl) titleEl.textContent = title;
+    if (revEl) {
+      revEl.textContent = reversible ? "Reversible" : "Irreversible";
+      revEl.className = "pill " + (reversible ? "pill-muted" : "pill-err");
+    }
+    if (objEl) objEl.textContent = objectText;
+    if (consEl) consEl.textContent = consequence;
+    if (okBtn) {
+      okBtn.textContent = confirmLabel;
+      okBtn.className = "btn " + (danger ? "btn-danger" : "btn-primary");
+    }
+    modal.classList.remove("hidden");
+    return new Promise((resolve) => {
+      activeConfirmResolve = resolve;
+    });
+  }
+
+  if ($("btn-confirm-ok")) {
+    $("btn-confirm-ok").addEventListener("click", () => closeConfirmModal(true));
+  }
+  if ($("btn-confirm-cancel")) {
+    $("btn-confirm-cancel").addEventListener("click", () => closeConfirmModal(false));
+  }
+  if ($("btn-confirm-cancel-x")) {
+    $("btn-confirm-cancel-x").addEventListener("click", () => closeConfirmModal(false));
+  }
+  if ($("confirm-modal")) {
+    $("confirm-modal").addEventListener("click", (e) => {
+      if (e.target === $("confirm-modal")) closeConfirmModal(false);
+    });
+  }
+
   let toastIsRetryHint = false;
 
   function showToast(message, isError = false, isRetryHint = false) {
@@ -474,30 +553,47 @@
 
     let pct = 0;
     let detail = "Idle";
+    let indeterminate = false;
+    const isItemPhase =
+      (state === "indexing_nas" || state === "importing" || state === "syncing_albums" || state === "ocr") &&
+      progress.total_files > 0;
+
     if (state === "downloading") {
       pct = progress.download_pct || 0;
       detail = `Downloading ${progress.current_archive} (${pct.toFixed(1)}%)`;
-    } else if ((state === "importing" || state === "indexing_nas") && progress.total_files > 0) {
+    } else if (isItemPhase) {
       pct = (progress.processed_files / progress.total_files) * 100;
-      const prefix = state === "indexing_nas" ? "Existing NAS index" : progress.current_archive;
-      detail = `${prefix}: ${progress.processed_files} / ${progress.total_files} items`;
-    } else if (state === "extracting" || state === "scanning" || state === "syncing_albums") {
-      pct = 100;
+      if (state === "syncing_albums") {
+        const bDone = Number(progress.batch_processed || 0);
+        const bTot = Number(progress.batch_total || 0);
+        const batchSuffix = bTot > 0 ? ` · batch ${bDone.toLocaleString()}/${bTot.toLocaleString()}` : "";
+        detail = `Album sync: ${progress.processed_files.toLocaleString()} / ${progress.total_files.toLocaleString()} (${pct.toFixed(1)}%)${batchSuffix}`;
+      } else if (state === "ocr") {
+        detail = `Offline OCR: ${progress.processed_files.toLocaleString()} / ${progress.total_files.toLocaleString()} (${pct.toFixed(1)}%)`;
+      } else {
+        const prefix = state === "indexing_nas" ? "Existing NAS index" : progress.current_archive;
+        detail = `${prefix}: ${progress.processed_files.toLocaleString()} / ${progress.total_files.toLocaleString()} items`;
+      }
+    } else if (state === "extracting" || state === "scanning" || state === "syncing_albums" || state === "ocr") {
+      indeterminate = true;
+      pct = 35;
       detail = progress.current_step;
     } else if (progress.last_error) {
       detail = `Last error: ${progress.last_error}`;
     }
 
-    $("progress-bar").style.width = `${Math.min(100, Math.max(0, pct))}%`;
+    const barEl = $("progress-bar");
+    barEl.classList.toggle("indeterminate", indeterminate);
+    barEl.style.width = `${Math.min(100, Math.max(0, pct))}%`;
     $("progress-detail").textContent = detail;
 
-    // Live worker telemetry (rolling rate, ETA, CPU load, active workers, throttle)
+    // Live worker telemetry (rolling rate, ETA, elapsed, CPU load, active workers, throttle)
     const rateEl = $("telemetry-rate");
     const etaEl = $("telemetry-eta");
+    const elapsedEl = $("telemetry-elapsed");
     const cpuEl = $("telemetry-cpu");
     const workersEl = $("telemetry-workers");
     const throttledEl = $("telemetry-throttled");
-    const isItemPhase = (state === "indexing_nas" || state === "importing") && progress.total_files > 0;
 
     if (rateEl) {
       const ipm = Number(progress.items_per_min || 0);
@@ -511,27 +607,19 @@
     if (etaEl) {
       const eta = progress.eta_seconds;
       if (isItemPhase && eta !== null && eta !== undefined && Number.isFinite(Number(eta))) {
-        const secs = Math.max(0, Math.round(Number(eta)));
-        let label = "<1m";
-        if (secs < 60) {
-          label = `${secs}s`;
-        } else if (secs < 3600) {
-          const m = Math.floor(secs / 60);
-          const s = secs % 60;
-          label = s > 0 ? `${m}m ${s}s` : `${m}m`;
-        } else if (secs < 86400) {
-          const h = Math.floor(secs / 3600);
-          const m = Math.floor((secs % 3600) / 60);
-          label = m > 0 ? `${h}h ${m}m` : `${h}h`;
-        } else {
-          const d = Math.floor(secs / 86400);
-          const h = Math.floor((secs % 86400) / 3600);
-          label = h > 0 ? `${d}d ${h}h` : `${d}d`;
-        }
-        etaEl.textContent = `ETA: ${label}`;
+        etaEl.textContent = `ETA: ${formatDuration(eta)}`;
         etaEl.classList.remove("hidden");
       } else {
         etaEl.classList.add("hidden");
+      }
+    }
+    if (elapsedEl) {
+      const elapsed = Number(progress.elapsed_seconds || 0);
+      if (isItemPhase && elapsed > 0) {
+        elapsedEl.textContent = `Elapsed: ${formatDuration(elapsed)}`;
+        elapsedEl.classList.remove("hidden");
+      } else {
+        elapsedEl.classList.add("hidden");
       }
     }
     if (cpuEl) {
@@ -551,10 +639,15 @@
       }
     }
     if (throttledEl) {
-      const isThrottled = state === "indexing_nas" && Boolean(progress.index_throttled);
+      const isThrottled = (state === "indexing_nas" || state === "ocr") && Boolean(progress.index_throttled);
       const reason = progress.index_throttle_reason ? ` (${progress.index_throttle_reason})` : "";
       throttledEl.textContent = `Throttled${reason}`;
       throttledEl.classList.toggle("hidden", !isThrottled);
+    }
+
+    // Pipeline Stage Queue panel (Issues #29, #31)
+    if (data.queue) {
+      renderPipelineQueue(data.queue);
     }
 
     // Renewal banner
@@ -627,6 +720,101 @@
         toggleOcrBtn.dataset.ocrEnabled = ocrEnabledFlag ? "1" : "0";
       }
     }
+  }
+
+  function renderPipelineQueue(queue) {
+    const listEl = $("pipeline-queue-list");
+    const prioSel = $("queue-priority-select");
+    const toggleAlbBtn = $("btn-toggle-album-sync");
+    if (prioSel && queue.priority && prioSel.value !== queue.priority) {
+      prioSel.value = queue.priority;
+    }
+    if (toggleAlbBtn) {
+      const albPaused = Boolean(queue.album_sync_paused);
+      toggleAlbBtn.textContent = albPaused ? "Resume Album Sync" : "Pause Album Sync";
+      toggleAlbBtn.dataset.albumPaused = albPaused ? "1" : "0";
+    }
+    if (!listEl) return;
+    const stages = Array.isArray(queue.stages) ? queue.stages : [];
+    listEl.innerHTML = stages
+      .map((s) => {
+        const st = String(s.state || "idle");
+        const pillCls =
+          st === "running"
+            ? "pill-warn"
+            : st === "done"
+            ? "pill-ok"
+            : st === "paused"
+            ? "pill-warn"
+            : "pill-muted";
+        const isRunning = st === "running";
+        const done = Number(s.done || 0);
+        const total = Number(s.total || 0);
+        const pctStr = total > 0 ? ` (${Math.min(100, (done / total) * 100).toFixed(1)}%)` : "";
+        const countStr = total > 0 ? `${done.toLocaleString()}/${total.toLocaleString()}${pctStr}` : "--";
+        const batchStr =
+          Number(s.batch_total || 0) > 0
+            ? ` · batch ${Number(s.batch_done || 0).toLocaleString()}/${Number(s.batch_total || 0).toLocaleString()}`
+            : "";
+        const rateStr = Number(s.rate_per_min || 0) > 0 ? ` · ${Number(s.rate_per_min).toFixed(1)}/min` : "";
+        const etaStr =
+          s.eta_seconds !== null && s.eta_seconds !== undefined && isRunning
+            ? ` · ETA ${formatDuration(s.eta_seconds)}`
+            : "";
+        const elapsedStr =
+          Number(s.elapsed_seconds || 0) > 0 && isRunning ? ` · ${formatDuration(s.elapsed_seconds)}` : "";
+        const errBadge =
+          Number(s.errors || 0) > 0
+            ? `<span class="pill pill-err">${Number(s.errors).toLocaleString()} err</span>`
+            : "";
+        const reasonStr = s.waiting_reason ? `<span class="muted">${escapeHtml(s.waiting_reason)}</span>` : "";
+        return `
+          <div class="queue-stage-row ${isRunning ? "is-running" : ""}">
+            <div class="queue-stage-left">
+              <strong>${escapeHtml(s.label)}</strong>
+              <span class="pill ${pillCls}">${escapeHtml(st.toUpperCase())}</span>
+              ${errBadge}
+            </div>
+            <div class="queue-stage-meta">
+              <span>${countStr}${batchStr}${rateStr}${etaStr}${elapsedStr}</span>
+              ${reasonStr}
+            </div>
+          </div>`;
+      })
+      .join("");
+  }
+
+  const queuePrioritySelect = $("queue-priority-select");
+  if (queuePrioritySelect) {
+    queuePrioritySelect.addEventListener("change", async () => {
+      try {
+        const res = await apiFetch("/api/actions/queue-control", {
+          method: "POST",
+          body: JSON.stringify({ priority: queuePrioritySelect.value }),
+        });
+        if (res && res.queue) renderPipelineQueue(res.queue);
+        showToast(`Pipeline priority set to ${queuePrioritySelect.value.replace("_", " ")}.`);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  }
+
+  const toggleAlbumSyncBtn = $("btn-toggle-album-sync");
+  if (toggleAlbumSyncBtn) {
+    toggleAlbumSyncBtn.addEventListener("click", async () => {
+      const nextPaused = toggleAlbumSyncBtn.dataset.albumPaused !== "1";
+      try {
+        const res = await apiFetch("/api/actions/queue-control", {
+          method: "POST",
+          body: JSON.stringify({ album_sync_paused: nextPaused }),
+        });
+        if (res && res.queue) renderPipelineQueue(res.queue);
+        showToast(nextPaused ? "Album sync paused — OCR can proceed." : "Album sync resumed.");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
   }
 
   let showResolvedUpgrades = false;
@@ -1010,6 +1198,10 @@
         }
       }
       syncOcrLangCheckboxesFromInput();
+      lastLoadedPostActions = {
+        inbox: String(settings.inbox_post_action || ""),
+        gdrive: String(settings.gdrive_post_action || ""),
+      };
       setSettingsDirty(false);
       updateRedirectUriWarning(defaultRedirectUri);
       const redirectInput = $("google_redirect_uri");
@@ -1036,6 +1228,8 @@
     }
   }
 
+  let lastLoadedPostActions = { inbox: "", gdrive: "" };
+
   async function saveSettings(e) {
     if (e) e.preventDefault();
     const form = $("settings-form");
@@ -1050,6 +1244,26 @@
         updates[el.name] = el.value;
       }
     }
+
+    const destructiveNotes = [];
+    if (updates.inbox_post_action === "delete" && lastLoadedPostActions.inbox !== "delete") {
+      destructiveNotes.push("Local inbox archives will be permanently deleted after verified import.");
+    }
+    if (updates.gdrive_post_action === "trash" && lastLoadedPostActions.gdrive !== "trash") {
+      destructiveNotes.push("Google Drive Takeout archives will be moved to Trash after verified import.");
+    }
+    if (destructiveNotes.length) {
+      const ok = await confirmAction({
+        title: "Enable Destructive Archive Post-Action?",
+        objectText: destructiveNotes.join(" "),
+        consequence: "Only enable automatic archive deletion/trashing if you keep an independent backup of your Takeout exports.",
+        reversible: true,
+        confirmLabel: "Save Destructive Policy",
+        danger: true,
+      });
+      if (!ok) return false;
+    }
+
     const saveBtn = $("btn-save-settings");
     const stickySaveBtn = $("btn-save-settings-sticky");
     if (stickySaveBtn) stickySaveBtn.disabled = true;
@@ -1059,6 +1273,10 @@
           method: "PUT",
           body: JSON.stringify({ updates }),
         });
+        lastLoadedPostActions = {
+          inbox: String(updates.inbox_post_action || ""),
+          gdrive: String(updates.gdrive_post_action || ""),
+        };
         setSettingsDirty(false);
         showToast("Settings saved and applied.");
         await refreshDashboard();
@@ -1265,6 +1483,15 @@
   });
 
   $("btn-gdrive-disconnect").addEventListener("click", async () => {
+    const ok = await confirmAction({
+      title: "Disconnect Google Drive?",
+      objectText: "Target: Saved Google Drive OAuth token on this NAS",
+      consequence: "Automatic Google Takeout polling from Drive will stop until you sign in again. Existing photos on your NAS are untouched.",
+      reversible: true,
+      confirmLabel: "Disconnect",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await apiFetch("/api/oauth/google/disconnect", { method: "POST" });
       showToast("Disconnected Google Drive.");
@@ -1300,6 +1527,18 @@
     const restoreBtn = e.target.closest("[data-restore-id]");
     if (restoreBtn) {
       const id = restoreBtn.dataset.restoreId;
+      const item = lastUpgradesCache.find((u) => String(u.id) === String(id));
+      const ok = await confirmAction({
+        title: "Restore Replaced Copy?",
+        objectText: item
+          ? `Restore '${item.old_filename}' (${formatBytes(item.old_file_size)}) over '${item.new_filename}'`
+          : `Restore quarantined upgrade #${id}`,
+        consequence: "The higher-quality replacement will be overwritten with the quarantined original in Synology Photos.",
+        reversible: true,
+        confirmLabel: "Restore Copy",
+        danger: false,
+      });
+      if (!ok) return;
       try {
         await apiFetch(`/api/upgrades/${id}/restore`, { method: "POST" });
         showToast("Restored original copy back into Synology Photos.");
@@ -1312,6 +1551,18 @@
     const purgeBtn = e.target.closest("[data-purge-id]");
     if (purgeBtn) {
       const id = purgeBtn.dataset.purgeId;
+      const item = lastUpgradesCache.find((u) => String(u.id) === String(id));
+      const ok = await confirmAction({
+        title: "Permanently Purge Quarantined Copy?",
+        objectText: item
+          ? `Delete quarantined '${item.old_filename}' (${formatBytes(item.old_file_size)})`
+          : `Delete quarantined duplicate #${id}`,
+        consequence: "This permanently deletes the quarantined lower-quality copy from disk. The kept higher-quality copy in Synology Photos remains untouched.",
+        reversible: false,
+        confirmLabel: "Purge Permanently",
+        danger: true,
+      });
+      if (!ok) return;
       try {
         await apiFetch(`/api/upgrades/${id}/purge`, { method: "POST" });
         showToast("Quarantined duplicate purged.");
@@ -1322,14 +1573,26 @@
     }
   });
 
-  $("btn-purge-all").addEventListener("click", async () => {
-    try {
-      const res = await apiFetch("/api/upgrades/purge-all", { method: "POST" });
-      showToast(`Purged ${res.purged} quarantined duplicate(s).`);
-      await refreshDashboard();
-    } catch (err) {
-      showToast(err.message, true);
-    }
+  $("btn-purge-all").addEventListener("click", () => {
+    const actionable = lastUpgradesCache.filter((u) => u.status === "quarantined");
+    const totalBytes = actionable.reduce((acc, u) => acc + Number(u.old_file_size || 0), 0);
+    confirmAction({
+      title: "Purge All Quarantined Duplicates?",
+      objectText: `${actionable.length.toLocaleString()} quarantined file(s) · ${formatBytes(totalBytes)}`,
+      consequence: "All quarantined lower-quality copies will be permanently deleted from disk. Higher-quality copies kept in Synology Photos are untouched.",
+      reversible: false,
+      confirmLabel: "Purge All",
+      danger: true,
+    }).then(async (ok) => {
+      if (!ok) return;
+      try {
+        const res = await apiFetch("/api/upgrades/purge-all", { method: "POST" });
+        showToast(`Purged ${res.purged} quarantined duplicate(s).`);
+        await refreshDashboard();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
   });
 
   const chkShowResolvedUpgrades = $("chk-show-resolved-upgrades");
@@ -1446,6 +1709,17 @@
   $("btn-check-updates").addEventListener("click", () => checkUpdates(true));
 
   $("btn-apply-update").addEventListener("click", async () => {
+    const ok = await confirmAction({
+      title: "Apply Update & Restart Service?",
+      objectText: latestAvailableVersion
+        ? `Update to version ${latestAvailableVersion}`
+        : "Apply available software update",
+      consequence: "The background worker will pause and restart to apply the update. Active scans will resume after restart.",
+      reversible: true,
+      confirmLabel: "Update Now",
+      danger: false,
+    });
+    if (!ok) return;
     const prevSha = currentBuildSha;
     const btn = $("btn-apply-update");
     btn.disabled = true;
@@ -1646,6 +1920,16 @@
     const delBtn = e.target.closest("[data-del-profile]");
     if (delBtn) {
       const pid = delBtn.dataset.delProfile;
+      const prof = profilesCache.find((p) => p.id === pid);
+      const ok = await confirmAction({
+        title: "Remove User Profile?",
+        objectText: prof ? `Profile '${prof.display_name}' (${prof.photos_dir})` : `Profile '${pid}'`,
+        consequence: "Removes this profile's sync settings and index from the app. Photos already on your NAS remain completely untouched.",
+        reversible: true,
+        confirmLabel: "Remove Profile",
+        danger: true,
+      });
+      if (!ok) return;
       try {
         await apiFetch(`/api/profiles/${encodeURIComponent(pid)}`, { method: "DELETE" });
         showToast("Profile removed (photos on NAS were kept untouched).");
@@ -1742,6 +2026,15 @@
       const btn = e.target.closest("[data-revoke-mobile-token]");
       if (!btn) return;
       const id = btn.dataset.revokeMobileToken;
+      const ok = await confirmAction({
+        title: "Revoke Mobile Access Link?",
+        objectText: `Revoke personal mobile token #${id}`,
+        consequence: "Any phone using this bookmarked link will immediately lose access. You can generate a new link afterward.",
+        reversible: false,
+        confirmLabel: "Revoke Link",
+        danger: true,
+      });
+      if (!ok) return;
       try {
         await apiFetch(`/api/mobile-tokens/${encodeURIComponent(id)}`, { method: "DELETE" });
         showToast("Mobile access link revoked.");
@@ -1839,13 +2132,20 @@
     try {
       const { status } = await apiFetch("/api/dedup/status");
       const statusEl = $("dedup-exec-status");
+      const stopBtn = $("btn-dedup-stop");
       if (!statusEl || !status) return;
+      if (stopBtn) stopBtn.classList.toggle("hidden", status.state !== "running");
       if (status.state === "running") {
         statusEl.textContent = `Running (${status.phase || "working"}): ${status.done || 0}/${status.total || 0} · ${formatBytes(status.bytes_reclaimed || 0)} reclaimed...`;
         dedupPollTimer = setTimeout(pollDedupStatus, 2500);
       } else if (status.state === "completed") {
         statusEl.textContent = `Completed (run ${status.run_id}): ${status.moves_completed || 0} merged, ${status.variant_dups_removed || 0} variant dups removed, ${status.variant_dirs_removed || 0} variant folders removed, ${status.hardlinks_created || 0} hardlinks created, ${formatBytes(status.bytes_reclaimed || 0)} reclaimed (${status.aborted_items || 0} aborted).`;
         showToast(`Deduplication complete: ${formatBytes(status.bytes_reclaimed || 0)} reclaimed.`);
+        refreshDashboard(true);
+        loadDedupAudit();
+      } else if (status.state === "stopped") {
+        statusEl.textContent = `Stopped safely (run ${status.run_id}): ${status.moves_completed || 0} merged, ${status.hardlinks_created || 0} hardlinks created, ${formatBytes(status.bytes_reclaimed || 0)} reclaimed so far.`;
+        showToast("Deduplication stopped safely between files.");
         refreshDashboard(true);
         loadDedupAudit();
       } else if (status.state === "error") {
@@ -1855,6 +2155,20 @@
     } catch {
       // Ignore transient poll error
     }
+  }
+
+  const dedupStopBtn = $("btn-dedup-stop");
+  if (dedupStopBtn) {
+    dedupStopBtn.addEventListener("click", async () => {
+      try {
+        await withButtonLoading(dedupStopBtn, "Stopping…", async () => {
+          await apiFetch("/api/dedup/stop", { method: "POST" });
+          showToast("Stop requested — deduplication will halt after the current file.");
+        });
+      } catch (err) {
+        showToast(`Could not stop deduplication: ${err.message}`, true);
+      }
+    });
   }
 
   const dedupPlanBtn = $("btn-dedup-plan");
@@ -1903,6 +2217,7 @@
           }),
         });
         showToast("Approved deduplication plan started.");
+        if (dedupStopBtn) dedupStopBtn.classList.remove("hidden");
         if (dedupPollTimer) clearTimeout(dedupPollTimer);
         pollDedupStatus();
       } catch (err) {
@@ -1912,10 +2227,15 @@
     });
   }
 
-  // Close Users modal on Escape key & restore focus
+  // Close Users or Confirm modal on Escape key & restore focus
   if (typeof document.addEventListener === "function") {
     document.addEventListener("keydown", (e) => {
       if (e && e.key === "Escape") {
+        const confirmModal = $("confirm-modal");
+        if (confirmModal && !confirmModal.classList.contains("hidden")) {
+          closeConfirmModal(false);
+          return;
+        }
         const modal = $("users-modal");
         if (modal && !modal.classList.contains("hidden")) {
           modal.classList.add("hidden");

@@ -38,9 +38,9 @@ class BackgroundScheduler:
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
         self._run_lock = threading.Lock()
+        self._queue_lock = threading.Lock()
         self._thread: threading.Thread | None = None
-        self._requested_mode: str = "full"
-        self._requested_profile_id: str | None = None
+        self._trigger_queue: list[tuple[str, str | None]] = []
 
         paused_raw = self.db.get_state("worker_paused", "false")
         self._paused = paused_raw == "true"
@@ -52,6 +52,10 @@ class BackgroundScheduler:
     @property
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    def pending_triggers(self) -> list[tuple[str, str | None]]:
+        with self._queue_lock:
+            return list(self._trigger_queue)
 
     def start(self) -> None:
         if self.is_running:
@@ -114,16 +118,29 @@ class BackgroundScheduler:
         index_existing_only: bool = False,
         ocr_only: bool = False,
     ) -> None:
-        self._requested_profile_id = profile_id
         if ocr_only:
-            self._requested_mode = "ocr_only"
+            mode = "ocr_only"
         elif index_existing_only:
-            self._requested_mode = "index_existing"
+            mode = "index_existing"
         elif albums_only:
-            self._requested_mode = "albums_only"
+            mode = "albums_only"
         else:
-            self._requested_mode = "full"
+            mode = "full"
+        entry = (mode, profile_id)
+        with self._queue_lock:
+            if entry not in self._trigger_queue:
+                self._trigger_queue.append(entry)
         self._wake_event.set()
+
+    def _pop_trigger(self) -> tuple[str, str | None]:
+        with self._queue_lock:
+            if self._trigger_queue:
+                return self._trigger_queue.pop(0)
+        return ("full", None)
+
+    def _has_queued_triggers(self) -> bool:
+        with self._queue_lock:
+            return bool(self._trigger_queue)
 
     def _resolve_targets(self, profile_id: str | None) -> list[MigrationPipeline]:
         if self.registry is None:
@@ -141,10 +158,8 @@ class BackgroundScheduler:
 
         while not self._stop_event.is_set():
             self._wake_event.clear()
-            mode = self._requested_mode
-            target_profile = self._requested_profile_id
-            self._requested_mode = "full"
-            self._requested_profile_id = None
+            mode, target_profile = self._pop_trigger()
+            pause_fn = lambda: self._paused  # noqa: E731
 
             if not self._paused:
                 with self._run_lock:
@@ -153,31 +168,50 @@ class BackgroundScheduler:
                         if self._stop_event.is_set() or self._paused:
                             break
                         if mode == "albums_only":
-                            pipe.sync_pending_albums()
+                            pipe.sync_pending_albums(
+                                stop_event=self._stop_event,
+                                pause_check=pause_fn,
+                            )
                             pipe._set_progress(
-                                state="idle",
-                                current_step="Idle — waiting for next scheduled poll",
+                                state="paused" if self._paused else "idle",
+                                current_step=(
+                                    "Worker paused by user"
+                                    if self._paused
+                                    else "Idle — waiting for next scheduled poll"
+                                ),
                                 last_run_at=utc_now_iso(),
                             )
                         elif mode == "index_existing":
                             pipe.index_existing_library()
                             pipe._set_progress(
-                                state="idle",
-                                current_step="Idle — existing NAS library indexed",
+                                state="paused" if self._paused else "idle",
+                                current_step=(
+                                    "Worker paused by user"
+                                    if self._paused
+                                    else "Idle — existing NAS library indexed"
+                                ),
                                 last_run_at=utc_now_iso(),
                             )
                         elif mode == "ocr_only":
                             pipe.run_ocr_pass(
                                 stop_event=self._stop_event,
-                                pause_check=lambda: self._paused,
+                                pause_check=pause_fn,
+                                max_items=50,
                             )
                             pipe._set_progress(
-                                state="idle",
-                                current_step="Idle — OCR pass finished",
+                                state="paused" if self._paused else "idle",
+                                current_step=(
+                                    "Worker paused by user"
+                                    if self._paused
+                                    else "Idle — OCR slice finished"
+                                ),
                                 last_run_at=utc_now_iso(),
                             )
                         else:
-                            pipe.run_cycle()
+                            pipe.run_cycle(
+                                stop_event=self._stop_event,
+                                pause_check=pause_fn,
+                            )
             else:
                 for pipe in self._all_pipelines():
                     pipe._set_progress(
@@ -185,6 +219,10 @@ class BackgroundScheduler:
                         current_step="Worker paused by user",
                         next_run_at=None,
                     )
+
+            # Drain any queued manual triggers immediately without waiting full poll interval
+            if not self._paused and self._has_queued_triggers():
+                continue
 
             interval_s = max(60, self.config_manager.settings.poll_interval_minutes * 60)
             if self._paused:

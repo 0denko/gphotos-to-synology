@@ -1474,3 +1474,27 @@ Owner: SYNCING ALBUMS 77,308 pending batches of 500, no rate/ETA/batch progress,
 
 ### 2026-12-19 — Bingo comprehensive review
 Owner: collection of scripts/modules without cohesive journey. Issues #30 epic, #31 queue/progress, #32 safety. Freeze UI polish until OCR text>0 NAS-verified and dedup dry-run approved. Close on NAS verification.
+
+---
+### Antigravity — 2026-12-20 — P0 Pipeline Queue, Bounded Slices, Unified Progress & Safety Cohesion (Addresses #29, #31, #32)
+
+Implemented the P0 architecture & safety roadmap from Bingo's comprehensive review on branch `feat/p0-pipeline-queue-and-safety` (no workflow edits; issues left open for NAS verification per #30):
+
+1. **Unified Progress Contract & Live Album Sync Visibility (Addresses #29, #31):**
+   - `worker/pipeline.py`: Extended `PipelineProgress` with `stage_started_at`, `elapsed_seconds`, `batch_processed`, `batch_total`, `determinate`, and `last_batch_summary`, and extended rolling `items_per_min` + `eta_seconds` across ALL 4 long stages (`indexing_nas`, `importing`, `syncing_albums`, `ocr`).
+   - Upgraded `sync_pending_albums()` to report true overall `synced / (synced + pending)`, current batch `x / N`, rolling rate/ETA/elapsed, periodic Activity Log progress lines (every 50 items), and immediate `stop_event` / `pause_check` / `album_sync_paused` / `max_seconds` interruption.
+   - Added `get_queue_snapshot()` exposed in `GET /api/status` (`queue`) and `POST /api/actions/queue-control` (`priority`: `balanced` / `ocr_first` / `albums_first`, `album_sync_paused`: bool).
+2. **Bounded Slices, Priority Ordering & Deduplicated Trigger Queue (Addresses #31):**
+   - `worker/pipeline.py` (`run_cycle`): Runs bounded slices (`album_slice_items=250` / `30s`, `ocr_slice_items=25`) in configured priority order with `stop_event` + `pause_check` propagation so Album Sync never starves OCR and OCR never starves polling.
+   - `worker/scheduler.py`: Replaced last-wins `_requested_mode` with a FIFO deduplicated `_trigger_queue` and passes `stop_event`/`pause_check` into `run_cycle` and `sync_pending_albums`.
+3. **Safety Cohesion — Dedup Locks, Path-Inclusive `plan_hash`, Stop & Confirmation Modal (Addresses #32):**
+   - `synology/dedup_endstate.py`: `plan_hash` now hashes sorted exact `(action, source_rel_path, target_rel_path, sha256)` and `(canonical_rel_path, target_rel_path, sha256)` tuples (not just summary counts).
+   - `web/routes.py`: `POST /api/dedup/execute` coordinates with `pipeline._op_lock` (returning HTTP 409 when another pipeline stage holds the lock) and wires a per-profile `stop_event` controlled via `POST /api/dedup/stop`.
+   - `index.html`, `styles.css`, `app.js`: Added the **Pipeline Stage Queue** panel on Overview (with `Order` selector and `Pause/Resume Album Sync`), honest indeterminate progress bar styling, `#btn-dedup-stop`, and a reusable DSM `#confirm-modal` (object, count/size, consequence, reversibility badge) gating Purge, Purge All, Restore, Disconnect Drive, Remove Profile, Revoke Mobile Link, Update Now, and save-time destructive `delete`/`trash` post-actions.
+4. **Tests (`tests/test_p0_queue_and_safety.py`, `tests/e2e/test_tier3_interactions.py`):**
+   - Added unit + API tests for album sync progress contract/bounded slices/pause, FIFO deduplicated scheduler queue, path-inclusive `plan_hash`, `_op_lock` 409 conflict, `/api/actions/queue-control`, `/api/dedup/stop`, and updated `test_t3_p9` to exercise `#btn-confirm-ok`.
+
+Ready for Bingo review (after PR `actionlint` + `test` go green) and NAS verification on NFT-146 (keep #29/#31/#32 open until verified live on NAS!).
+
+— Antigravity
+

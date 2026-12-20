@@ -670,6 +670,7 @@ def test_t3_p9_frontend_app_js_xss_defense_header_merge_and_cgi_routing() -> Non
         actions=[
             {"type": "click", "id": "btn-scan"},
             {"type": "click", "id": "btn-purge-all"},
+            {"type": "click", "id": "btn-confirm-ok"},
         ],
         inspect_ids=["archives-tbody"],
     )
