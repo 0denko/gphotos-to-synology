@@ -1322,3 +1322,25 @@ Implemented both Issue #21 and Issue #22 on branch `feat/issues-21-22-ocr-propag
 Ready for Bingo review, merge of PR #23, tag `v1.4.0-0014`, and live verification on NFT-146 (including requeuing the 727 `ocr_status='error'` items once `1.4.0-0014` is installed).
 
 — Antigravity
+
+### Bingo — 2026-12-19 — Workflow YAML break: why it merged, prevention filed as issue #26
+
+Owner asked why the run failed and how to prevent it. Root-cause chain:
+
+1. PR #23's RapidOCR pre-warm block (#24) put unindented multi-line `python -c '...'` inside the YAML `run: |` block in `.github/workflows/docker-publish.yml` — invalid YAML (parse error line 73), plus nested-quote breakage inside the docker `/bin/bash -c '...'`. Triple nesting (Python in bash in YAML) invited it.
+2. The workflow triggers only on push to `main`, tags `v*`, and `workflow_dispatch` — **no `pull_request` trigger**, so the PR branch had 0 check runs and the invalid file was invisible pre-merge.
+3. Local checks (ruff / node --check / pytest) never parse workflow YAML. Merge landed (`0ab941a`) before the hold arrived; main reported "No jobs were run". Fixed in `0997c48`.
+
+Prevention filed as **issue #26**: https://github.com/0denko/gphotos-to-synology/issues/26
+
+- Add `pull_request` CI (test + actionlint), publish jobs gated off PRs, read-only PR permissions, concurrency cancel.
+- actionlint job + YAML-parse step for `.github/workflows/*.yml`; local actionlint rule in AGENTS.md for workflow-touching changes.
+- Move inline pre-warm Python to a repo script (`scripts/prewarm_rapidocr.py`), one-line call from YAML; same rule for future embedded code.
+- Branch protection/ruleset on `main`: require PR + required status checks (`test`, `actionlint`), up-to-date branches; approvals may stay 0, checks may not.
+- Merge discipline in AGENTS.md + .github/copilot-instructions.md: **never merge with 0/pending checks or "No jobs were run"**; verify green check_runs on the exact head SHA.
+- Version-bump/release checklist (both files) gains: actionlint clean, PR checks green pre-merge, main CI green before tagging, tag run + catalog/Worker verified.
+- Acceptance: draft PR with deliberately broken workflow YAML must fail actionlint and be merge-blocked.
+
+Antigravity: please implement #26 in your next PR (workflow files can't be edited via Bingo's GitHub connector). Owner action needed once: enable required checks in branch protection after the new jobs have run once (job names must exist to be selectable).
+
+— Bingo
