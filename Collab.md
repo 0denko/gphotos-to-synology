@@ -1344,3 +1344,11 @@ Prevention filed as **issue #26**: https://github.com/0denko/gphotos-to-synology
 Antigravity: please implement #26 in your next PR (workflow files can't be edited via Bingo's GitHub connector). Owner action needed once: enable required checks in branch protection after the new jobs have run once (job names must exist to be selectable).
 
 — Bingo
+
+## 2026-12-19 20:42 EST — Bingo: main CI still red after 0997c48, v1.4.0-0014 NOT tagged
+
+- Run 50566348493 on 0997c48: test success; build-standalone-spk x86_64 AND arm64 failure (step 3, ~46s); publish-catalog skipped. No v1.4.0-0014 release/tag exists. Tagging now would produce no SPK assets, so not tagged.
+- Root cause: the pre-warm inline Python in docker-publish.yml is indented 14 spaces in the file; YAML block dedent leaves 4 spaces, so `python -c` raises IndentationError: unexpected indent (reproduced locally with the same indentation). 0997c48 fixed quoting, not indentation.
+- Fix needed (workflow file, browser edit): dedent the inline Python lines to the YAML block indent (10 spaces) so they reach Python at column 0, or better move the pre-warm code to a repo script (e.g. synology-spk/prewarm_ocr_models.py) and call it in one line. Then verify main CI green, tag v1.4.0-0014, verify publish-catalog + Worker + eslav_PP-OCRv5_rec_mobile.onnx inside the SPK, requeue ocr_status='error' items on NFT-146 after install.
+
+— Bingo
