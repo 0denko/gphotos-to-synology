@@ -363,23 +363,66 @@ def test_issue_31_scheduler_reslices_backlog_promptly_without_sleeping_poll_inte
         sched.stop()
 
 
-def test_issue_31_synology_item_edit_retries_version_on_103() -> None:
-    """SynologyPhotosClient.update_item_description falls back to version=2 when version=1 returns code=103."""
+def test_issue_31_synology_item_set_handles_120_and_103_fallbacks() -> None:
+    """SynologyPhotosClient.update_item_description uses method='set' and caches working param/version."""
     from gphotos_synology.synology.photos_api import SynologyAPIError, SynologyPhotosClient
 
+    # Case 1: DSM expects JSON array id on method="set" (scalar id returns code=120)
     client = SynologyPhotosClient(Settings(synology_url="https://127.0.0.1:5001"))
-    calls: list[int] = []
+    calls: list[tuple[str, int, Any]] = []
 
-    def _fake_entry(api: str, method: str, version: int = 1, **_kw: Any) -> dict[str, Any]:
-        calls.append(version)
+    def _fake_entry_array(api: str, method: str, version: int = 1, params: dict[str, Any] | None = None, **_kw: Any) -> dict[str, Any]:
+        item_id = (params or {}).get("id")
+        calls.append((method, version, item_id))
+        if method == "set" and version == 1 and isinstance(item_id, int):
+            raise SynologyAPIError(f"{api}.{method} failed with Synology error code 120", code=120)
+        return {}
+
+    client._entry_request = _fake_entry_array  # type: ignore[method-assign]
+    client.update_item_description(99, "[OCR] receipt")
+    assert calls == [("set", 1, 99), ("set", 1, "[99]")]
+    # Second call uses cached array-id spec directly
+    client.update_item_description(100, "[OCR] receipt 2")
+    assert calls == [("set", 1, 99), ("set", 1, "[99]"), ("set", 1, "[100]")]
+
+    # Case 2: DSM rejects set v1 with code=103 and succeeds on set v2
+    client2 = SynologyPhotosClient(Settings(synology_url="https://127.0.0.1:5001"))
+    calls2: list[tuple[str, int]] = []
+
+    def _fake_entry_v2(api: str, method: str, version: int = 1, **_kw: Any) -> dict[str, Any]:
+        calls2.append((method, version))
         if version == 1:
             raise SynologyAPIError(f"{api}.{method} failed with Synology error code 103", code=103)
         return {}
 
-    client._entry_request = _fake_entry  # type: ignore[method-assign]
-    client.update_item_description(99, "[OCR] receipt")
-    assert calls == [1, 2]
-    # Second call uses cached working version=2 directly
-    client.update_item_description(100, "[OCR] receipt 2")
-    assert calls == [1, 2, 2]
+    client2._entry_request = _fake_entry_v2  # type: ignore[method-assign]
+    client2.update_item_description(99, "[OCR] receipt")
+    assert calls2 == [("set", 1), ("set", 1), ("set", 2)]
+    client2.update_item_description(100, "[OCR] receipt 2")
+    assert calls2 == [("set", 1), ("set", 1), ("set", 2), ("set", 2)]
+
+
+def test_issue_30_p1_readiness_checklist_and_stale_ui_wiring() -> None:
+    """Overview includes Readiness Checklist, stale-connection banner, freshness indicator, and plain Settings labels."""
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "src/gphotos_synology/web/static/index.html").read_text(encoding="utf-8")
+    js = (root / "src/gphotos_synology/web/static/app.js").read_text(encoding="utf-8")
+
+    # Readiness checklist & stale/loading state hooks
+    for token in (
+        'id="readiness-card"',
+        'id="readiness-list"',
+        'id="readiness-summary-badge"',
+        'id="stale-banner"',
+        'id="btn-retry-connection"',
+        'id="status-updated-at"',
+        "Check for New Takeout Exports Every (minutes)",
+        "Pause Imports When Free NAS Space Drops Below (GB)",
+        "How Duplicates Are Matched",
+    ):
+        assert token in html, f"Missing {token!r} in index.html"
+
+    for token in ("renderReadinessChecklist", "updateStatusFreshness", "consecutiveStatusFailures"):
+        assert token in js, f"Missing {token!r} in app.js"
+
 

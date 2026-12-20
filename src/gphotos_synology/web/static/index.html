@@ -17,8 +17,8 @@
           </div>
         </div>
         <div class="topbar-actions">
-          <span id="version-badge" class="pill pill-muted">v1.0.0</span>
-          <span id="worker-badge" class="pill pill-muted">Connecting...</span>
+          <span id="version-badge" class="pill pill-muted">Loading…</span>
+          <span id="worker-badge" class="pill pill-muted">Connecting…</span>
           <button id="btn-theme-toggle" class="btn btn-secondary btn-icon-toggle" type="button" title="Switch Light / Dark theme" aria-label="Switch Light or Dark theme">Dark</button>
           <button id="btn-check-updates" class="btn btn-secondary" type="button">Check Updates</button>
           <button id="btn-scan" class="btn btn-primary" type="button">Scan &amp; Sync Now</button>
@@ -53,6 +53,16 @@
             <code>gphotos-migrator</code>.
           </span>
         </div>
+      </div>
+
+      <div id="stale-banner" class="banner banner-warn hidden" role="alert">
+        <div>
+          <strong>Connection stale — retrying automatically…</strong>
+          <span id="stale-last-ok">Waiting for NAS response.</span>
+        </div>
+        <button id="btn-retry-connection" class="btn btn-sm btn-secondary" type="button">
+          Retry Now
+        </button>
       </div>
 
       <div id="update-banner" class="banner banner-info hidden">
@@ -99,26 +109,37 @@
 
       <!-- OVERVIEW TAB -->
       <section id="tab-overview" class="tab-panel active" role="tabpanel">
+        <details id="readiness-card" class="card readiness-card" open>
+          <summary class="readiness-summary">
+            <div class="readiness-summary-left">
+              <span class="readiness-title">Setup &amp; Readiness Checklist</span>
+              <span id="readiness-summary-badge" class="pill pill-muted">Checking…</span>
+            </div>
+            <span id="readiness-summary-note" class="muted">Verifying folder access, source, library index, and optional features…</span>
+          </summary>
+          <div id="readiness-list" class="readiness-grid"></div>
+        </details>
+
         <div class="kpi-grid">
           <div class="card kpi">
             <div class="kpi-label">Photos &amp; Videos Migrated</div>
-            <div id="kpi-media" class="kpi-value">0</div>
-            <div id="kpi-bytes" class="kpi-sub">0 B total · 0 EXIF repaired</div>
+            <div id="kpi-media" class="kpi-value">—</div>
+            <div id="kpi-bytes" class="kpi-sub">Loading library stats…</div>
           </div>
           <div class="card kpi">
             <div class="kpi-label">Duplicates Skipped</div>
-            <div id="kpi-dups" class="kpi-value">0</div>
-            <div id="kpi-archives" class="kpi-sub">0 archives completed</div>
+            <div id="kpi-dups" class="kpi-value">—</div>
+            <div id="kpi-archives" class="kpi-sub">Loading archive stats…</div>
           </div>
           <div class="card kpi">
             <div class="kpi-label">Albums Tracked</div>
-            <div id="kpi-albums" class="kpi-value">0</div>
-            <div id="kpi-album-sync" class="kpi-sub">0 synced · 0 pending</div>
+            <div id="kpi-albums" class="kpi-value">—</div>
+            <div id="kpi-album-sync" class="kpi-sub">Loading album status…</div>
           </div>
           <div class="card kpi">
             <div class="kpi-label">NAS Free Space</div>
-            <div id="kpi-disk" class="kpi-value">--</div>
-            <div id="kpi-health" class="kpi-sub">Checking ExifTool &amp; Drive...</div>
+            <div id="kpi-disk" class="kpi-value">—</div>
+            <div id="kpi-health" class="kpi-sub">Checking ExifTool &amp; Drive…</div>
           </div>
         </div>
 
@@ -126,9 +147,10 @@
           <div class="card-header">
             <div>
               <h2>Live Background Worker</h2>
-              <p id="worker-step" class="muted">Loading status...</p>
+              <p id="worker-step" class="muted">Loading status…</p>
             </div>
             <div class="meta-times">
+              <span id="status-updated-at">Updated: --</span>
               <span id="last-run">Last run: --</span>
               <span id="next-run">Next poll: --</span>
             </div>
@@ -276,9 +298,10 @@
             <div>
               <h2>Library Deduplication &amp; Space Reclaim (Dry-Run Plan)</h2>
               <p class="muted">
-                Merge repeated album variants (verified union), re-home <code>date-unknown/</code>
-                copies, and atomically hardlink cross-album duplicates. Nothing moves or deletes
-                until you review the dry-run plan and approve execution.
+                Merge repeated album folder variants (verified union), re-home <code>date-unknown/</code>
+                copies, and replace cross-album duplicates with hardlinks (so the same photo stays visible
+                in every album folder while taking space only once). Nothing moves or deletes until you
+                review the dry-run plan and approve execution.
               </p>
             </div>
             <button id="btn-dedup-plan" class="btn btn-primary" type="button">
@@ -584,52 +607,64 @@
             <!-- Pipeline & Storage Card -->
             <div id="sec-pipeline" class="card">
               <div class="card-header">
-                <h2>Pipeline &amp; Organization</h2>
+                <div>
+                  <h2>Import Schedule &amp; Organization</h2>
+                  <p class="muted">
+                    Control how often new Google Takeout exports are checked, how folders are organized,
+                    and how duplicates are handled.
+                  </p>
+                </div>
               </div>
 
               <div class="row-2">
                 <div class="field">
-                  <label for="poll_interval_minutes">Background Poll Interval (minutes)</label>
+                  <label for="poll_interval_minutes">Check for New Takeout Exports Every (minutes)</label>
                   <input id="poll_interval_minutes" name="poll_interval_minutes" type="number" min="1" max="10080" />
+                  <small class="hint">
+                    Pending OCR and album sync work continues automatically every few seconds without waiting for this interval.
+                  </small>
                 </div>
                 <div class="field">
-                  <label for="min_free_disk_gb">Min Free NAS Disk Guard (GB)</label>
+                  <label for="min_free_disk_gb">Pause Imports When Free NAS Space Drops Below (GB)</label>
                   <input id="min_free_disk_gb" name="min_free_disk_gb" type="number" step="0.5" min="0.5" />
+                  <small class="hint">
+                    Protects your NAS volume from filling up during large Takeout extractions.
+                  </small>
                 </div>
               </div>
 
               <div class="row-2">
                 <div class="field">
-                  <label for="folder_template">Destination Folder Layout</label>
+                  <label for="folder_template">Photo Folder Organization</label>
                   <select id="folder_template" name="folder_template">
-                    <option value="year_month">YYYY/MM (Recommended)</option>
+                    <option value="year_month">YYYY/MM — Year / Month (Recommended)</option>
                     <option value="year_ym">YYYY/YYYY-MM</option>
                     <option value="album">Albums/&lt;AlbumName&gt; (fallback YYYY/MM)</option>
                   </select>
                 </div>
                 <div class="field">
-                  <label for="inbox_post_action">Local Inbox Archive Post-Action</label>
+                  <label for="inbox_post_action">After Importing Local ZIP/TGZ Archives</label>
                   <select id="inbox_post_action" name="inbox_post_action">
-                    <option value="move_to_processed">Move to /data/inbox/processed</option>
-                    <option value="delete">Delete after verified import</option>
-                    <option value="keep">Keep in place</option>
+                    <option value="move_to_processed">Move to processed folder (Safe)</option>
+                    <option value="delete">Delete archive after verified import</option>
+                    <option value="keep">Keep in inbox folder</option>
                   </select>
                 </div>
               </div>
 
               <div class="row-2">
                 <div class="field">
-                  <label for="dedup_mode">Duplicate Detection Mode</label>
+                  <label for="dedup_mode">How Duplicates Are Matched</label>
                   <select id="dedup_mode" name="dedup_mode">
-                    <option value="perceptual">Visual Perceptual + Pixel + SHA-256 (Recommended)</option>
-                    <option value="exact_and_pixels">Exact SHA-256 + Decoded Pixel Hash</option>
-                    <option value="strict_hash">Strict Exact File SHA-256 Only</option>
+                    <option value="perceptual">Visual + Pixel + Exact Match (Recommended — catches resized copies)</option>
+                    <option value="exact_and_pixels">Pixel + Exact Match (identical image, different metadata)</option>
+                    <option value="strict_hash">Exact File Match Only (byte-for-byte SHA-256)</option>
                   </select>
                 </div>
                 <div class="field">
-                  <label for="duplicate_quality_policy">When Visual Duplicate Has Higher Quality</label>
+                  <label for="duplicate_quality_policy">When a Higher-Quality Copy Is Found</label>
                   <select id="duplicate_quality_policy" name="duplicate_quality_policy">
-                    <option value="auto_upgrade_quarantine">Auto-upgrade &amp; quarantine replaced copy (Recommended)</option>
+                    <option value="auto_upgrade_quarantine">Keep higher quality &amp; quarantine replaced copy (Recommended)</option>
                     <option value="keep_existing">Always keep existing NAS copy</option>
                   </select>
                 </div>
@@ -637,42 +672,42 @@
 
               <label class="checkbox-row">
                 <input id="auto_index_existing_photos" name="auto_index_existing_photos" type="checkbox" />
-                <span>Auto-index existing Synology Photos before each migration run (prevents duplicating pre-existing NAS images)</span>
+                <span>Index existing Synology Photos first (avoids duplicating photos already on your NAS)</span>
               </label>
               <label class="checkbox-row">
                 <input id="write_exif_metadata" name="write_exif_metadata" type="checkbox" />
-                <span>Repair EXIF/XMP/QuickTime dates &amp; GPS from Takeout JSON via ExifTool</span>
+                <span>Restore original capture dates &amp; GPS locations from Google Takeout metadata</span>
               </label>
               <label class="checkbox-row">
                 <input id="write_album_tags" name="write_album_tags" type="checkbox" />
-                <span>Write Google Photos album &amp; people names into XMP keyword tags</span>
+                <span>Embed Google Photos album &amp; people names into photo metadata tags</span>
               </label>
 
               <details class="advanced-section">
-                <summary>Advanced Indexer CPU &amp; Worker Tuning</summary>
+                <summary>Advanced: Indexer CPU &amp; Worker Limits</summary>
                 <div class="advanced-body">
                   <div class="row-2">
                     <div class="field">
-                      <label for="index_workers">NAS Library Indexer Workers</label>
+                      <label for="index_workers">Parallel Indexer Workers</label>
                       <input id="index_workers" name="index_workers" type="number" min="1" max="4" step="1" />
                       <small class="hint">
-                        Default 2 (capped at 4). Workers run at low CPU &amp; disk I/O priority.
+                        Default 2 (max 4). Workers run at low CPU &amp; disk priority so DSM stays responsive.
                       </small>
                     </div>
                     <div class="field">
-                      <label for="index_throttle_cpu_pct">CPU Throttle Threshold (%)</label>
+                      <label for="index_throttle_cpu_pct">Slow Down When System CPU Reaches (%)</label>
                       <input id="index_throttle_cpu_pct" name="index_throttle_cpu_pct" type="number" min="30" max="100" step="1" />
                       <small class="hint">
-                        Shed to 1 worker when system CPU reaches this % (default 90%).
+                        Drops to 1 worker when NAS CPU reaches this level (default 90%).
                       </small>
                     </div>
                   </div>
                   <div class="row-2">
                     <div class="field">
-                      <label for="index_yield_cpu_pct">CPU Hard-Yield Threshold (%)</label>
+                      <label for="index_yield_cpu_pct">Pause Briefly When System CPU Reaches (%)</label>
                       <input id="index_yield_cpu_pct" name="index_yield_cpu_pct" type="number" min="40" max="100" step="1" />
                       <small class="hint">
-                        Pause briefly between files when system CPU reaches this % (default 100%).
+                        Yields between files when NAS CPU reaches this level (default 100%).
                       </small>
                     </div>
                     <div class="field"></div>
@@ -684,25 +719,31 @@
             <!-- Offline OCR & Auto-Tagging Card -->
             <div id="sec-ocr" class="card">
               <div class="card-header">
-                <h2>Offline OCR &amp; Auto-Tagging (Synology Photos Search)</h2>
+                <div>
+                  <h2>Offline Text Recognition (OCR) &amp; Mobile Tags</h2>
+                  <p class="muted">
+                    Reads text from receipts, documents, and screenshots directly on your NAS so you can
+                    find them by keyword in Synology Photos web and mobile search.
+                  </p>
+                </div>
                 <span id="ocr-engine-status" class="pill pill-muted">Checking engine…</span>
               </div>
 
               <label class="checkbox-row">
                 <input id="ocr_enabled" name="ocr_enabled" type="checkbox" />
-                <span>Enable resumable background OCR on existing &amp; newly imported photos (appends <code>[OCR]</code> text to Description)</span>
+                <span>Enable background text recognition (appends <code>[OCR]</code> text to each photo's description)</span>
               </label>
               <label class="checkbox-row">
                 <input id="ocr_auto_tag" name="ocr_auto_tag" type="checkbox" />
-                <span>Auto-attach clean mobile-app category tags (<code>has-text</code>, <code>receipt</code>, <code>document</code>, <code>screenshot</code>)</span>
+                <span>Auto-add category tags for Synology Photos mobile app (<code>has-text</code>, <code>receipt</code>, <code>document</code>, <code>screenshot</code>)</span>
               </label>
               <label class="checkbox-row">
                 <input id="ocr_write_exif" name="ocr_write_exif" type="checkbox" />
-                <span>Write OCR description &amp; tags into EXIF/XMP (falls back to Synology Photos API on read-only folders)</span>
+                <span>Save OCR text &amp; tags inside photo files (automatically uses Synology Photos API on read-only folders)</span>
               </label>
               <label class="checkbox-row">
                 <input id="ocr_write_synology_api" name="ocr_write_synology_api" type="checkbox" />
-                <span>Update Synology Photos API description &amp; General Tags for instant mobile/web search</span>
+                <span>Sync OCR text &amp; tags via Synology Photos API for instant mobile/web search</span>
               </label>
 
               <div class="field">

@@ -219,7 +219,7 @@ def test_synology_photos_client_description_and_general_tags() -> None:
                 200,
                 json={"success": True, "data": {"list": [{"id": 77, "additional": {"description": "Existing"}}]}},
             )
-        if api == "SYNO.Foto.Browse.Item" and method == "edit":
+        if api == "SYNO.Foto.Browse.Item" and method == "set":
             return httpx.Response(200, json={"success": True, "data": {}})
         if api == "SYNO.Foto.Browse.GeneralTag" and method == "list":
             return httpx.Response(
@@ -249,9 +249,9 @@ def test_synology_photos_client_description_and_general_tags() -> None:
         assert t2 == 11
         syno.add_tags_to_item(77, [t1, t2])
 
-    edit_call = next(c for c in calls if c.get("api") == "SYNO.Foto.Browse.Item" and c.get("method") == "edit")
-    assert edit_call["id"] == "77"
-    assert "[OCR]" in edit_call["description"]
+    set_call = next(c for c in calls if c.get("api") == "SYNO.Foto.Browse.Item" and c.get("method") == "set")
+    assert set_call["id"] == "77"
+    assert "[OCR]" in set_call["description"]
     add_tag_call = next(c for c in calls if c.get("method") == "add_tag")
     assert json.loads(add_tag_call["id"]) == [77]
     assert json.loads(add_tag_call["tag"]) == [10, 11]

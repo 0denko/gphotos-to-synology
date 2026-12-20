@@ -720,6 +720,180 @@
         toggleOcrBtn.dataset.ocrEnabled = ocrEnabledFlag ? "1" : "0";
       }
     }
+
+    renderReadinessChecklist(data);
+  }
+
+  let readinessUserToggled = false;
+  const readinessCardEl = $("readiness-card");
+  if (readinessCardEl) {
+    readinessCardEl.addEventListener("toggle", () => {
+      if (readinessCardEl.dataset.autoToggle === "1") {
+        readinessCardEl.dataset.autoToggle = "0";
+        return;
+      }
+      readinessUserToggled = true;
+    });
+  }
+
+  function renderReadinessChecklist(data) {
+    const listEl = $("readiness-list");
+    const badgeEl = $("readiness-summary-badge");
+    const noteEl = $("readiness-summary-note");
+    if (!listEl) return;
+
+    const stats = data.stats || {};
+    const disk = data.disk || {};
+    const ocrEngine = data.ocr_engine || {};
+    const writable = data.photos_dir_writable !== false;
+    const driveLinked = Boolean(data.gdrive_connected);
+    const hasArchives = Number(stats.completed_archives || 0) > 0;
+    const indexedCount = Number(stats.existing_nas_indexed || 0);
+    const synoApi = Boolean(data.synology_api_enabled);
+    const ocrEnabled = Boolean(data.ocr_enabled);
+    const ocrAvail = Boolean(ocrEngine.available);
+    const freeGb = Number(disk.photos_free_gb ?? 0);
+    const minGb = Number(disk.min_free_disk_gb ?? 1);
+    const diskOk = freeGb >= minGb;
+
+    const items = [
+      {
+        title: "1. Folder Permissions",
+        status: writable ? "ok" : "err",
+        badge: writable ? "Ready" : "Action Needed",
+        detail: writable
+          ? "Photos folder is writable by gphotos-migrator."
+          : "Read-only folder — grant Read/Write in DSM Control Panel.",
+      },
+      {
+        title: "2. Import Source",
+        status: driveLinked ? "ok" : hasArchives ? "ok" : "warn",
+        badge: driveLinked ? "Google Drive" : hasArchives ? "Local Inbox" : "Optional",
+        detail: driveLinked
+          ? "Google Drive connected for automatic Takeout polling."
+          : "Using Local Inbox only. Connect Google Drive for hands-free exports.",
+        actionLabel: driveLinked ? "" : "Connect Drive",
+        navTab: "settings",
+        navSec: "sec-gdrive",
+      },
+      {
+        title: "3. Existing NAS Library",
+        status: indexedCount > 0 ? "ok" : "warn",
+        badge: indexedCount > 0 ? `${indexedCount.toLocaleString()} indexed` : "Not Indexed",
+        detail:
+          indexedCount > 0
+            ? "Pre-existing NAS photos are indexed to prevent duplicates."
+            : "Index your existing NAS photos before importing Takeout archives.",
+        actionLabel: indexedCount > 0 ? "" : "Index Now",
+        actionId: "btn-index-existing",
+      },
+      {
+        title: "4. Synology Photos API",
+        status: synoApi ? "ok" : "muted",
+        badge: synoApi ? "Enabled" : "Optional",
+        detail: synoApi
+          ? "Native virtual albums & instant OCR search sync enabled."
+          : "Enable in Settings for native virtual albums & mobile tags.",
+        actionLabel: synoApi ? "" : "Configure API",
+        navTab: "settings",
+        navSec: "sec-synology",
+      },
+      {
+        title: "5. Offline OCR Search",
+        status: ocrEnabled && ocrAvail ? "ok" : ocrEnabled && !ocrAvail ? "warn" : "muted",
+        badge: ocrEnabled && ocrAvail ? "Active" : ocrEnabled ? "Engine Missing" : "Off",
+        detail:
+          ocrEnabled && ocrAvail
+            ? "Scanning documents & receipts offline for Synology Photos search."
+            : ocrEnabled
+            ? "OCR is enabled, but the RapidOCR engine is unavailable."
+            : "Opt-in offline text recognition for receipts & documents.",
+        actionLabel: ocrEnabled ? "" : "Enable OCR",
+        navTab: "settings",
+        navSec: "sec-ocr",
+      },
+      {
+        title: "6. Space & Deduplication",
+        status: diskOk ? "ok" : "err",
+        badge: diskOk ? `${freeGb} GB free` : "Low Space",
+        detail: diskOk
+          ? "Disk guard healthy. Run a dry-run dedup plan anytime to reclaim space."
+          : `Below ${minGb} GB safety guard — free space before importing.`,
+        actionLabel: "Dedup Plan",
+        navTab: "upgrades",
+      },
+    ];
+
+    const readyCount = items.filter((it) => it.status === "ok").length;
+    const coreReady = writable && diskOk && (indexedCount > 0 || driveLinked || hasArchives);
+
+    if (badgeEl) {
+      badgeEl.textContent = coreReady ? `${readyCount}/${items.length} Ready` : "Setup Needed";
+      badgeEl.className = "pill " + (coreReady ? "pill-ok" : "pill-warn");
+    }
+    if (noteEl) {
+      noteEl.textContent = coreReady
+        ? "Core pipeline is ready — click to expand or review optional features."
+        : "Complete the highlighted steps below to start unattended migration.";
+    }
+    if (readinessCardEl && !readinessUserToggled) {
+      const shouldBeOpen = !coreReady;
+      if (readinessCardEl.open !== shouldBeOpen) {
+        readinessCardEl.dataset.autoToggle = "1";
+        readinessCardEl.open = shouldBeOpen;
+      }
+    }
+
+    listEl.innerHTML = items
+      .map((it) => {
+        const pillCls =
+          it.status === "ok"
+            ? "pill-ok"
+            : it.status === "err"
+            ? "pill-err"
+            : it.status === "warn"
+            ? "pill-warn"
+            : "pill-muted";
+        const actionBtn = it.actionLabel
+          ? `<button type="button" class="btn btn-sm btn-secondary readiness-action" ${
+              it.navTab ? `data-nav-tab="${escapeHtml(it.navTab)}"` : ""
+            } ${it.navSec ? `data-nav-sec="${escapeHtml(it.navSec)}"` : ""} ${
+              it.actionId ? `data-trigger-id="${escapeHtml(it.actionId)}"` : ""
+            }>${escapeHtml(it.actionLabel)}</button>`
+          : "";
+        return `
+          <div class="readiness-item is-${it.status}">
+            <div class="readiness-item-head">
+              <span>${escapeHtml(it.title)}</span>
+              <span class="pill ${pillCls}">${escapeHtml(it.badge)}</span>
+            </div>
+            <div class="readiness-item-detail">${escapeHtml(it.detail)}</div>
+            ${actionBtn}
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  const readinessListEl = $("readiness-list");
+  if (readinessListEl) {
+    readinessListEl.addEventListener("click", (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest(".readiness-action") : null;
+      if (!btn) return;
+      const triggerId = btn.dataset.triggerId;
+      if (triggerId && $(triggerId)) {
+        $(triggerId).click();
+        return;
+      }
+      const tabName = btn.dataset.navTab;
+      if (tabName) {
+        activateTab(tabName);
+      }
+      const secId = btn.dataset.navSec;
+      if (secId && $(secId) && typeof $(secId).scrollIntoView === "function") {
+        setTimeout(() => $(secId).scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+      }
+    });
   }
 
   function renderPipelineQueue(queue) {
@@ -1061,11 +1235,66 @@
 
   let refreshInFlight = false;
   let refreshTickCount = 0;
+  let lastStatusOkMs = 0;
+  let consecutiveStatusFailures = 0;
+
+  function updateStatusFreshness(isStale = false) {
+    const updatedEl = $("status-updated-at");
+    const staleBanner = $("stale-banner");
+    const staleLastEl = $("stale-last-ok");
+    const ageSec = lastStatusOkMs ? Math.max(0, Math.round((Date.now() - lastStatusOkMs) / 1000)) : null;
+
+    if (updatedEl) {
+      if (ageSec === null) {
+        updatedEl.textContent = isStale ? "Updated: unreachable" : "Updated: --";
+      } else if (ageSec <= 5) {
+        updatedEl.textContent = "Updated: just now";
+      } else {
+        updatedEl.textContent = `Updated: ${formatDuration(ageSec)} ago`;
+      }
+    }
+    if (staleBanner) {
+      staleBanner.classList.toggle("hidden", !isStale);
+    }
+    if (staleLastEl && isStale) {
+      staleLastEl.textContent =
+        ageSec === null
+          ? "Could not reach NAS backend yet."
+          : `Last successful update was ${formatDuration(ageSec)} ago.`;
+    }
+    if (isStale) {
+      const badge = $("worker-badge");
+      if (badge) {
+        badge.textContent = "STALE";
+        badge.className = "pill pill-warn";
+      }
+    }
+  }
 
   async function refreshPrimaryStatus() {
-    const d = await apiFetch("/api/status", { timeoutMs: 25000 });
-    renderStatus(d);
-    return d;
+    try {
+      const d = await apiFetch("/api/status", { timeoutMs: 25000 });
+      lastStatusOkMs = Date.now();
+      consecutiveStatusFailures = 0;
+      renderStatus(d);
+      updateStatusFreshness(false);
+      return d;
+    } catch (err) {
+      consecutiveStatusFailures += 1;
+      const ageMs = lastStatusOkMs ? Date.now() - lastStatusOkMs : 0;
+      const isStale = consecutiveStatusFailures >= 2 || (lastStatusOkMs > 0 && ageMs >= 15000);
+      updateStatusFreshness(isStale);
+      throw err;
+    }
+  }
+
+  const retryConnBtn = $("btn-retry-connection");
+  if (retryConnBtn) {
+    retryConnBtn.addEventListener("click", () =>
+      withButtonLoading(retryConnBtn, "Retrying…", async () => {
+        await refreshDashboard(true);
+      })
+    );
   }
 
   async function refreshSecondaryTabs() {

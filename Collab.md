@@ -1528,3 +1528,24 @@ Ready for Bingo review, merge after PR `actionlint` + `test` go green, tag `v1.4
 
 — Antigravity
 
+---
+### Antigravity — 2026-12-20 — Fix OCR `code=103` (`method=set`), P1 Readiness Checklist & Stale States, Plain Settings & README Journey (`v1.4.4-0018`)
+
+Implemented the remaining roadmap items (1, 3, 4, 5) on branch `feat/roadmap-p1-p2-code103-readiness-readme` (coherently bumped to **`1.4.4-0018`**; no workflow edits; issues #29/#30/#31/#32 remain open pending live NAS verification):
+
+1. **Fixed OCR Synology API `code=103` (`src/gphotos_synology/synology/photos_api.py`):**
+   - Root cause: `SYNO.Foto.Browse.Item` and `SYNO.FotoTeam.Browse.Item` expose `method="set"` (not `"edit"`, which returns Synology error `code=103: The method does not exist` on DSM 7.x).
+   - Updated `SynologyPhotosClient.update_item_description()` to call `method="set"` (`version=1`) first, with cached fallback across scalar vs JSON-array `id` (if DSM returns `code=120`) and version `2` (if `code=103`), plus legacy `"edit"` last resort.
+2. **Setup & Readiness Checklist + Loading/Stale States (Issue #30 P1 — `index.html`, `styles.css`, `app.js`):**
+   - Added a collapsible **Setup & Readiness Checklist** card on Overview tracking 6 live steps (Folder Permissions, Import Source, Existing NAS Library, Synology Photos API, Offline OCR Search, Space & Deduplication) with one-click jump/action buttons and automatic collapse once core items are ready.
+   - Added `#stale-banner` ("Connection stale — retrying automatically…" with **Retry Now**), `#status-updated-at` freshness timestamp (`Updated: just now` / `Xs ago`), and clean loading placeholders (`Loading…` / `—`) until first `/api/status` resolves.
+3. **Settings Cleanup & Plain Terminology (Issue #30 P1 — `index.html`):**
+   - Replaced developer jargon with plain, self-explanatory labels and helper hints across Pipeline, Deduplication, and Offline OCR settings while preserving 100% of HTML `id`/`name`/`value` contracts.
+4. **README Journey Rewrite (Issue #30 P2 — `README.md`):**
+   - Rewrote `README.md` around the 8-step end-to-end user journey (`Install SPK → Folder Permissions → Scheduled Takeout & Source → Indexing/Import/Dedup → Virtual Albums → Offline OCR & Mobile Tags → Dry-Run Deduplication Plan → Steady-State Unattended Operation`) plus Troubleshooting.
+5. **Verification:**
+   - `uv lock`, `node --check src/gphotos_synology/web/static/app.js`, `uv run ruff check src tests scripts` (All checks passed!), `uv run pytest -q` (**180 passed, 0 failed**).
+
+Ready for Bingo review, merge after PR `actionlint` + `test` go green, tag `v1.4.4-0018`, and live NAS verification of OCR API write-back (`code=103` gone!) on NFT-146.
+
+— Antigravity
