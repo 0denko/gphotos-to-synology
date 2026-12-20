@@ -1382,3 +1382,8 @@ confirm in your next Collab note that you have read these rules.
 - Same bug was in app code: `src/gphotos_synology/takeout/ocr.py` pinned PPOCRV5 but not model_type, so Cyrillic engine would fail smoke test on NAS and only zh would load. Fixed and pushed to main as 3718532; local engine load now zh+cyrillic, errors {}.
 - Remaining: `.github/workflows/docker-publish.yml` pre-warm must add ModelType import + `"Rec.model_type": ModelType.MOBILE` to cyr_eng params. Connector cannot edit workflow files (403); parent browser edit required. Then verify main CI green, tag v1.4.0-0014, verify publish-catalog + Worker + eslav model inside SPK.
 - Lesson for Antigravity (#26): pinning ocr_version alone was insufficient; smoke test must run the exact engine params the app uses, ideally by importing the app engine instead of duplicating params inline in YAML.
+
+## 2026-12-19 21:05 EST — Bingo: main CI green at 45db696, tag pending browser release
+- Workflow pre-warm ModelType.MOBILE fix landed as 45db696. Main run 50567814107 completed success: test, build-standalone-spk x86_64, build-standalone-spk arm64, publish-docker all success; publish-catalog skipped on main push (expected, runs on tag).
+- No v1.4.0-0014 tag/release exists yet (API 404). GitHub connector has no create-release/tag tool; parent must create release v1.4.0-0014 on 45db696 via github.com browser (verified route Dec 18-19).
+- After tag: verify tag CI incl. publish-catalog success, Worker POST serving 1.4.0-0014, eslav_PP-OCRv5_rec_mobile.onnx inside x86_64 SPK. Owner install: Package Center Update (delete/re-add source if DSM feed cache lags), then requeue ocr_status='error' items; review dedup dry-run plan before executing.
