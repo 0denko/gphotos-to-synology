@@ -375,27 +375,43 @@ class SynologyPhotosClient:
         return ""
 
     def update_item_description(self, item_id: int, description: str) -> None:
-        """Update an indexed item's description in Synology Photos (immediately searchable)."""
-        preferred = getattr(self, "_item_edit_version", None)
-        versions = [preferred] if preferred is not None else [1, 2, 3]
+        """Update an indexed item's description in Synology Photos (immediately searchable).
+
+        DSM 7's ``SYNO.Foto[Team].Browse.Item`` API exposes ``method="set"``
+        (not ``"edit"``, which fails with Synology error ``code=103``). We try
+        ``set`` (v1 scalar ``id``, then JSON-array ``id`` if ``code=120`` is
+        returned, then v2) and cache the working call signature for the session.
+        """
+        cached: tuple[str, int, bool] | None = getattr(self, "_item_desc_call_spec", None)
+        candidates: list[tuple[str, int, bool]] = (
+            [cached]
+            if cached is not None
+            else [
+                ("set", 1, False),
+                ("set", 1, True),
+                ("set", 2, False),
+                ("set", 2, True),
+                ("edit", 1, False),
+            ]
+        )
         last_exc: Exception | None = None
-        for ver in versions:
+        for method_name, ver, array_id in candidates:
             try:
                 self._entry_request(
                     f"{self._browse_prefix}.Item",
-                    "edit",
+                    method_name,
                     version=int(ver),
                     params={
-                        "id": int(item_id),
+                        "id": json.dumps([int(item_id)]) if array_id else int(item_id),
                         "description": description,
                     },
                     use_post=True,
                 )
-                self._item_edit_version = int(ver)
+                self._item_desc_call_spec = (method_name, int(ver), array_id)
                 return
             except SynologyAPIError as exc:
                 last_exc = exc
-                if exc.code == 103 and preferred is None:
+                if exc.code in (103, 120) and cached is None:
                     continue
                 raise
         if last_exc is not None:

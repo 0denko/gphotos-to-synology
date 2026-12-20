@@ -1,74 +1,53 @@
-# Google Photos → Synology DSM Background Migrator
+# Google Photos → Synology DSM Migrator
 
-An unattended, Dockerized background service built for **Synology DSM (Container Manager)** that continuously migrates photos and videos from **Google Photos** into **Synology Photos** with minimal human involvement.
+An unattended background service for **Synology DSM 7** (native `.spk` Package Center app or Docker) that continuously migrates photos and videos from **Google Photos** into **Synology Photos**, repairs timestamps & GPS, deduplicates against your existing NAS library, syncs native virtual albums, and runs offline multilingual OCR so documents and receipts are searchable in Synology Photos.
+
+---
 
 ## Why This Architecture?
 
-In March 2025, Google removed the `photoslibrary.readonly` scope from the Google Photos Library API, preventing third-party apps from reading a user's entire Google Photos library programmatically in the background.
+In March 2025, Google removed the `photoslibrary.readonly` scope from the Google Photos Library API, blocking third-party apps from reading a full Google Photos library in the background.
 
-This solution uses Google's official unattended export path — **Google Takeout Scheduled Incremental Exports** delivered automatically to **Google Drive** (or dropped into a watched NAS folder via Synology Cloud Sync) — combined with a background Docker worker running directly on your Synology NAS:
+This service uses Google's official unattended export path — **Google Takeout Scheduled Incremental Exports** delivered automatically to **Google Drive** (or dropped into a watched NAS folder via Synology Cloud Sync) — paired with a polite, resumable background worker running directly on your Synology NAS:
 
 ```text
-Google Photos ──(Scheduled Incremental Takeout)──► Google Drive / NAS Inbox
+Google Photos ──(Scheduled Incremental Takeout)──► Google Drive / Local NAS Inbox
                                                           │
                        ┌──────────────────────────────────▼──────────────────────────────────┐
-                       │          gphotos-to-synology (Docker on Synology DSM)               │
-                       │  0. Incrementally indexes existing NAS photos (skips @eaDir/#recycle│
-                       │  1. Polls Google Drive (OAuth2) & watched /data/inbox               │
-                       │  2. Disk-space safety guard + resumable streaming download          │
-                       │  3. Safe Zip/TGZ extraction (ZipSlip protected)                     │
-                       │  4. Matches Takeout JSON sidecars (.json / .supplemental-metadata)  │
-                       │  5. 3-tier deduplication against existing NAS & Takeout archives    │
-                       │  6. Repairs EXIF/XMP/QuickTime dates, GPS & tags via ExifTool       │
-                       │  7. Atomic import into Synology Photos (/photo or /homes/<u>/Photos)│
-                       │  8. Optional DSM 7 Photos API sync for native virtual albums        │
+                       │         Google Photos → Synology DSM Migrator (DSM 7 SPK)           │
+                       │  1. Indexes existing NAS library (skips @eaDir & #recycle)          │
+                       │  2. Downloads & safely extracts Takeout archives (disk-guard safe)  │
+                       │  3. 3-tier deduplication + automatic higher-quality upgrades        │
+                       │  4. Repairs EXIF/XMP/QuickTime dates & GPS via ExifTool             │
+                       │  5. Syncs native Synology Photos virtual albums (non-blocking)      │
+                       │  6. Offline multilingual OCR (EN / Cyrillic / ZH) & mobile tags     │
+                       │  7. Reviewable Dry-Run Deduplication Plan to reclaim NAS space      │
                        └──────────────────────────────────┬──────────────────────────────────┘
                                                           ▼
-                                            Synology Photos (Timeline + Albums)
+                                 Synology Photos (Timeline, Albums, Search & Tags)
 ```
 
-## Key Features
-
-- **Hands-off background operation**: Polls Google Drive and/or a local NAS inbox folder on a schedule, with automatic retries, pause/resume, and an annual reminder when Google Takeout's 1-year export schedule needs renewal.
-- **Battle-tested Takeout sidecar matching**: Handles legacy `.json`, new `.supplemental-metadata.json` (including truncated variants), numbered duplicates (`IMG_1(1).JPG` ↔ `IMG_1.JPG(1).json`), `-edited` / localized copies, Live Photo companion videos, 46-char truncations, and JSON `"title"` fallback matching.
-- **EXIF, GPS & Timestamp Repair**: Embeds original capture timestamps, GPS coordinates, descriptions, people, and album tags via **ExifTool** and syncs filesystem `mtime` so Synology Photos builds an accurate timeline.
-- **Existing NAS Library Indexing, Visual Deduplication & Quality Auto-Upgrade**: Automatically indexes your pre-existing Synology Photos library before importing (safely ignoring `@eaDir` thumbnails and `#recycle`), then matches duplicates across both existing NAS files and Takeout albums via:
-  1. **Exact SHA-256** (raw and EXIF-repaired hashes)
-  2. **Decoded Pixel SHA-256** (catches identical photos with different EXIF/metadata headers)
-  3. **128-bit Visual Perceptual Match (`dHash + vHash`)** guarded by aspect-ratio and capture-time proximity to match resized or re-compressed copies even when file hashes differ completely
-  - **Automatic Clarity & Resolution Selection**: When a visual duplicate is found, both copies are compared on resolution (`width × height`), perceptual clarity (Laplacian edge variance), and compression fidelity. If the incoming Google Photos copy is higher resolution or clearer, it **automatically upgrades** the NAS copy and safely moves the replaced lower-quality file into `/data/work/replaced_duplicates/` (outside Synology Photos so it isn't re-indexed).
-  - **Side-by-Side Dashboard Review**: Inspect upgraded vs. quarantined images side-by-side in the **Quality Upgrades** tab with one-click **Restore Replaced Copy** or **Purge Quarantined**.
-  - **Album preservation**: Skipped and upgraded duplicates keep all of their **Google Photos album memberships** attached to the winning NAS photo.
-- **Hybrid Synology DSM Import**:
-  - **Direct Folder Import (always on)**: Fast, resilient atomic moves directly into `/volume1/homes/<user>/Photos` (Personal Space) or `/volume1/photo` (Shared Space).
-  - **Optional DSM 7 Photos API Sync**: Authenticates to DSM (`SYNO.Foto.*` / `SYNO.FotoTeam.*`) to materialize Google Photos albums as true native Synology Photos virtual albums without duplicating files on disk.
-- **NAS-Safe Operations**: Enforces a minimum free disk guard before downloading/extracting, cleans temporary staging folders automatically, supports Synology `PUID`/`PGID` file ownership, and optionally moves verified archives to Google Drive Trash to reclaim cloud storage quota.
-- **Built-in Web Dashboard**: Manage Google Drive OAuth2, Synology API credentials, live progress, archive history, albums, logs, and notifications (ntfy, Discord, Slack, generic webhook, or SMTP) at `http://<NAS-IP>:8765`.
-
 ---
 
-## Quick Start on Synology DSM 7 (Recommended — Zero Docker, Zero YAML)
+## Your End-to-End Migration Journey
 
-Install directly inside **Synology Package Center** as a native DSM 7 desktop app:
+Follow the **Setup & Readiness Checklist** at the top of the dashboard — it tracks each step below in real time and automatically collapses once your core pipeline is ready.
 
-1. **Download the `.spk` file** for your NAS CPU from [GitHub Releases](https://github.com/0denko/gphotos-to-synology/releases/latest):
-   - **`gphotos-migrator-dsm7-x86_64.spk`** — for Intel / AMD Synology models (most `+`, `xs`, `fs`, and `DS920+` / `DS923+` / `DS224+` / `DS1522+` / `DS1821+` models).
-   - **`gphotos-migrator-dsm7-arm64.spk`** — for ARM64 Synology models (`DS223`, `DS223j`, `DS423`, `DS124`, `DS218`, etc.).
+### Step 1: Install on Synology DSM 7 (Recommended — Native `.spk`, Zero Docker)
+
+1. **Download the `.spk` for your NAS CPU** from [GitHub Releases](https://github.com/0denko/gphotos-to-synology/releases/latest):
+   - **`gphotos-migrator-dsm7-x86_64.spk`** — Intel / AMD Synology models (`+`, `xs`, `fs`, `DS920+`, `DS923+`, `DS224+`, `DS1522+`, `DS1821+`, `DS3622xs+`, etc.).
+   - **`gphotos-migrator-dsm7-arm64.spk`** — ARM64 Synology models (`DS223`, `DS223j`, `DS423`, `DS124`, etc.).
 2. **Install via Package Center**:
-   - Open **Package Center** in DSM → click **Manual Install** (top right) → select the `.spk` file → **Next** → **Agree** → **Done**.
-3. **Grant Photos Folder Permission (one-time)**:
-   - Open **Control Panel** → **Shared Folder** → select **`photo`** → **Edit** → **Permissions** → switch dropdown from *Local users* to **System internal user** → check **Read/Write** for **`gphotos-migrator`** → **Save**.
-   - *(Optional for multi-user Personal Spaces)* Repeat for the **`homes`** shared folder.
-4. Click **Google Photos Migrator** from the DSM Main Menu — the app opens right inside your Synology desktop!
+   - Open **Package Center** → **Manual Install** → pick the `.spk` → **Next** → **Agree** → **Done**.
+   - *(Optional for one-click updates)* Deploy the dynamic Cloudflare Worker package source in [`synology-spk/package-source-worker/`](synology-spk/package-source-worker/README.md) and add its URL under **Package Center → Settings → Package Sources**.
+3. Open **Google Photos Migrator** from the DSM Main Menu.
 
----
+<details>
+<summary>Alternative: Deploy with Docker / Container Manager</summary>
 
-## Alternative: Deploy with Docker / Container Manager
-
-If you prefer running via Docker with Watchtower auto-updates:
-
-1. Copy `.env.example` to `.env`, adjust `PUID`, `PGID`, `TZ`, and the photo volume mount in `docker-compose.yml`:
-   - **Personal Space**: `/volume1/homes/<your_dsm_username>/Photos:/data/photos`
+1. Copy `.env.example` to `.env`, set `PUID`, `PGID`, `TZ`, and mount your Synology Photos directory in `docker-compose.yml`:
+   - **Personal Space**: `/volume1/homes/<dsm_user>/Photos:/data/photos`
    - **Shared Space**: `/volume1/photo:/data/photos`
 2. Start the container:
    ```bash
@@ -76,65 +55,116 @@ If you prefer running via Docker with Watchtower auto-updates:
    ```
 3. Open the dashboard at `http://<YOUR_NAS_IP>:8765`.
 
----
-
-## Setting Up Unattended Google Photos Exports
-
-### Step A: Schedule Incremental Google Takeout
-1. Go to [takeout.google.com](https://takeout.google.com).
-2. Click **Deselect all**, then select **only Google Photos**.
-3. Click **Next step**:
-   - **Destination**: Choose **Add to Drive** (creates a `Takeout` folder in Google Drive).
-   - **Frequency**: Select **Export every 2 months for 1 year** (Google Photos supports incremental exports — the first archive is a full baseline and subsequent archives contain only new/updated media).
-   - **File type & size**: `.zip` and `10 GB` or `50 GB` (choose a size smaller than half your free space in `/data/work`).
-4. Click **Create export**.
-
-### Step B: Connect Google Drive (Two Options)
-
-#### Option 1 — Built-in Google Drive OAuth2 (Recommended)
-1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and enable the **Google Drive API**.
-2. Configure the **OAuth consent screen** (External → add your own Google account under **Test users**; no Google verification needed for personal use!).
-3. Create an **OAuth 2.0 Client ID** (Web application) and add the Authorized Redirect URI shown in the dashboard's **Settings & Connections** tab.
-   - **Important:** Google requires a **domain name** for the redirect URI — open DSM via your **Synology QuickConnect** URL (e.g., `https://192-168-100-97.<your-id>.direct.quickconnect.to:5001/webman/3rdparty/gphotos-migrator/oauth_callback.cgi`) or a **DDNS domain** and connect from there. Private LAN IP URLs (such as `https://192.168.100.97:5001/...`) are hard-blocked by Google (`device_id and device_name are required for private IP`).
-4. Paste your Client ID & Client Secret in the dashboard, click **Connect Google Drive**, and authorize once. The refresh token is saved in `/data/config/google_token.json` for continuous unattended polling.
-
-> **Tip on Google Drive Storage Quota**: In **Settings → Google Drive Automation**, you can set **After Verified Import** to **Move Archive to Drive Trash** so processed Takeout ZIPs don't consume your Google One storage permanently.
-
-#### Option 2 — Zero-OAuth via Synology Cloud Sync
-If you prefer not to create a Google Cloud OAuth client:
-1. Open **Synology Cloud Sync** on DSM and link your Google Drive's `/Takeout` folder (download-only) to `/volume1/docker/gphotos-migrator/inbox`.
-2. This service automatically detects new archives once they finish syncing (via the stability check), extracts/repairs/imports them, and cleans them up.
+</details>
 
 ---
 
-## Optional: Enabling Native Synology Photos Virtual Albums (DSM 7 API)
+### Step 2: Grant Folder Permissions (One-Time)
 
-Direct folder import is always active and reliable. If you also want your Google Photos albums recreated as native virtual albums in Synology Photos:
+The native DSM 7 package runs as the dedicated unprivileged system user `gphotos-migrator`:
 
-1. In DSM **Control Panel**, create or use a DSM user with Synology Photos access (for unattended API login, avoid 2FA on that dedicated account or restrict it to local LAN).
-2. In the dashboard's **Settings & Connections → Synology DSM 7 Photos API**:
-   - Check **Enable Synology Photos virtual album sync**.
-   - Set **DSM URL** (e.g., `http://172.17.0.1:5000` or `http://<NAS_LAN_IP>:5000`).
-   - Select **Personal Space** or **Shared Space** to match your mounted `/data/photos` volume.
-   - Click **Test Synology Connection**, then **Save All Settings**.
-3. As DSM indexes newly imported files, the background worker automatically resolves each photo's Synology item ID and adds it to the corresponding virtual album (retrying gracefully if indexing is still in progress).
+- **Personal Space (`/volume1/homes/<user>/Photos`):** Open **Control Panel → Shared Folder → `homes` → Edit → Permissions → System internal user** and grant **Read/Write** to **`gphotos-migrator`** (and ensure your home `Photos` folder inherits that ACL).
+- **Shared Space (`/volume1/photo`):** Repeat on the **`photo`** shared folder (if Shared Space is not enabled on your NAS, a missing `/volume1/photo` is skipped cleanly with no error).
+
+The dashboard's **Setup & Readiness Checklist** turns **Folder Permissions → Ready** immediately once write access is verified.
 
 ---
 
-## Synology Package Center Updates & Feed Caching
+### Step 3: Schedule Google Takeout & Connect Your Source
 
-When installed via the dynamic Cloudflare Worker package source (`synology-spk/package-source-worker/`), Package Center automatically checks for new releases. However, **DSM Package Center caches community package feeds internally** and may continue displaying the previous version for several hours even after clicking **Refresh** or running `synopkg chkupgradepkg`.
+#### 3A. Create a Scheduled Incremental Google Takeout Export
+1. Open [takeout.google.com](https://takeout.google.com) → **Deselect all** → select **only Google Photos**.
+2. Click **Next step**:
+   - **Destination**: **Add to Drive** (creates a `Takeout` folder in Google Drive).
+   - **Frequency**: **Export every 2 months for 1 year** (first export is a full baseline; subsequent exports are incremental).
+   - **File type & size**: `.zip` and `10 GB` or `50 GB` (smaller than half your free disk space).
+3. Click **Create export**.
 
-- **Force immediate discovery:** Open **Package Center → Settings → Package Sources**, **Delete** the `GPhotos Migrator` source, click **OK**, then **Add** the same Worker URL again.
-- You can also download the latest `.spk` directly from [GitHub Releases](https://github.com/0denko/gphotos-to-synology/releases/latest) and use **Package Center → Manual Install**.
+#### 3B. Connect Google Drive (Option 1 — Recommended) or Use Local Inbox (Option 2)
+
+- **Option 1 — Built-in Google Drive OAuth2:**
+  1. In [Google Cloud Console](https://console.cloud.google.com/), enable the **Google Drive API**, configure the **OAuth consent screen** (External → add yourself under **Test users**; no verification needed for personal use), and create a **Web application** OAuth 2.0 Client ID.
+  2. In the dashboard's **Settings & Connections → Google Drive**, click **Copy URI** and add it as an Authorized Redirect URI in Google Cloud Console.
+     > **Important:** Google blocks OAuth callbacks to private LAN IPs (`192.168.x.x`). Open DSM via your **Synology QuickConnect** URL or a **DDNS domain** when authorizing Google Drive.
+  3. Paste Client ID & Client Secret, save, and click **Connect Google Drive**.
+  4. *(Optional)* Set **After Verified Import** to **Move Archive to Drive Trash** to reclaim Google One storage once archives are safely imported.
+- **Option 2 — Zero-OAuth Local Inbox (via Synology Cloud Sync):**
+  - Sync your Google Drive `/Takeout` folder (download-only) to the app's local inbox directory. Archives are detected automatically after syncing completes.
+
+---
+
+### Step 4: Automatic Library Indexing, Import, EXIF Repair & Deduplication
+
+Click **Scan & Sync Now** (or let the background schedule run):
+
+- **Pre-existing NAS indexing:** Indexes your existing Synology Photos library first (with CPU-polite parallel workers) so pre-existing NAS photos are never duplicated.
+- **Battle-tested Takeout sidecar matching:** Handles `.json`, `.supplemental-metadata.json` (including truncated variants), numbered duplicates, `-edited` copies, Live Photo companions, and filename-date / `1970-01-02` fallback for truly dateless exports so old photos never pollute "Recent".
+- **3-tier deduplication & quality upgrades:**
+  1. **Exact File Match (SHA-256)**
+  2. **Decoded Pixel Match** (identical photo with different EXIF headers)
+  3. **Visual Perceptual Match (`dHash + vHash`)** guarded by aspect-ratio and capture-time proximity
+  - When a visual duplicate has higher resolution or clarity, the higher-quality copy is kept and the replaced copy is safely quarantined in the **Quality Upgrades** tab for side-by-side review, one-click **Restore**, or **Purge**.
+- **EXIF, GPS & Timestamp Repair:** Restores original capture dates, GPS coordinates, descriptions, and people/album tags via ExifTool and syncs filesystem `mtime`.
+
+---
+
+### Step 5: Native Virtual Albums (Optional DSM 7 Photos API)
+
+Direct folder import is always active. To also recreate your Google Photos albums as **native virtual albums** in Synology Photos without duplicating files:
+
+1. Open **Settings & Connections → Synology DSM 7 Photos API**.
+2. Check **Enable Synology Photos virtual album sync**, enter your DSM URL (e.g. `https://127.0.0.1:5001`), credentials, and Space (**Personal** or **Shared**), then click **Test Synology Connection** and **Save**.
+3. Use the **Pipeline Stage Queue** on the Overview tab to monitor live progress, rolling rate, and ETA across all stages, switch stage priority (`Balanced`, `Prioritize OCR First`, `Prioritize Albums First`), or pause/resume Album Sync independently.
+
+---
+
+### Step 6: Offline Text Recognition (OCR) & Mobile Search Tags
+
+Make receipts, documents, and screenshots searchable by keyword in Synology Photos web and mobile apps — **100% offline on your NAS** (bundled RapidOCR + ONNX Runtime):
+
+1. Open **Settings & Connections → Offline Text Recognition (OCR) & Mobile Tags**.
+2. Enable **background text recognition** and pick your languages (**English**, **Cyrillic — Ukrainian / Russian**, **Chinese**).
+3. Newest photos are scanned first so recent documents become searchable within minutes:
+   - Appends `[OCR]` text cleanly to the photo's description (preserving any existing human caption).
+   - Auto-attaches clean mobile category tags (`has-text`, `receipt`, `document`, `screenshot`).
+   - Writes to photo metadata (EXIF/XMP) **and** updates Synology Photos via `SYNO.Foto[Team].Browse.Item` (`method=set` + `add_tag`) for instant searchability, automatically falling back to API-only on read-only folders.
+
+---
+
+### Step 7: Deduplicated End State & Space Reclaim (Dry-Run Plan)
+
+If you imported historical archives or have repeated album folder copies on your NAS:
+
+1. Open the **Quality Upgrades** tab → **Library Deduplication & Space Reclaim (Dry-Run Plan)**.
+2. Click **Analyze & Build Dry-Run Plan** — **nothing is moved or deleted during analysis**.
+3. Review the reclaimable space, album folder unions, and cross-album hardlinks (keeping the same photo visible in every album folder while storing its bytes only once).
+4. Check the acknowledgment box (pinned to the exact `plan_hash`) and click **Execute Approved Plan** (you can click **Stop Deduplication** at any time, and inspect every hash-verified action in the **Deduplication Audit Log**).
+
+---
+
+### Step 8: Steady-State Unattended Operation
+
+- **Backlog reslicing:** While OCR or album sync items are pending, the worker automatically yields briefly (~3 seconds) between bounded slices without waiting for the hourly Takeout poll interval or re-scanning your entire NAS library.
+- **Notifications:** Configure **ntfy**, **Discord**, **Slack**, generic webhook, or **SMTP** in **Settings → Alerts & Notifications**.
+- **Annual Takeout Renewal Reminder:** Alerts you automatically when Google Takeout's 1-year export schedule needs renewal.
+- **One-Tap Phone Access:** Generate a revocable **Personal Mobile Access Link** in **Settings → Mobile Access** to add the full-screen dashboard to your phone's home screen while keeping strict DSM session auth as the default.
+
+---
+
+## Troubleshooting
+
+- **Google OAuth error (`device_id and device_name are required for private IP`):** Open DSM using your **Synology QuickConnect** URL or a **DDNS domain** rather than a `192.168.x.x` LAN IP, copy the updated Redirect URI from Settings, and authorize from there.
+- **DSM Package Center still shows the previous version after a release:** DSM caches community package feeds internally for several hours. To force immediate discovery, open **Package Center → Settings → Package Sources**, delete the source, click **OK**, and add the Worker URL again (or use **Manual Install** with the `.spk` from GitHub Releases).
+- **Permission banner on Personal Space (`/volume1/homes/<user>/Photos`):** Grant Read/Write to `gphotos-migrator` (under *System internal user*) on the `homes` share and ensure the user's `Photos` folder inherits that ACL.
+- **Stale dashboard warning:** If the NAS is briefly unreachable or restarting, a **Connection stale — retrying automatically…** banner appears with a **Retry Now** button and clears automatically once the NAS responds.
 
 ---
 
 ## Local Development & Running Tests
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
-pytest -v
+uv sync --extra dev
+uv run ruff check src tests scripts
+node --check src/gphotos_synology/web/static/app.js
+uv run pytest -q
 ```
