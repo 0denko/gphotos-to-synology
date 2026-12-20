@@ -263,6 +263,8 @@ class MigrationPipeline:
 
         album_synced = int(stats.get("synced_album_items") or 0)
         album_pending = int(stats.get("pending_album_items") or 0)
+        album_ready = int(stats.get("pending_album_ready") or 0)
+        album_unresolved = int(stats.get("pending_album_unresolved") or 0)
         album_total = album_synced + album_pending
 
         ocr_total = int(ocr_stats.get("total") or 0)
@@ -305,26 +307,31 @@ class MigrationPipeline:
         }
 
         # 2. Album Sync
+        readiness_note = (
+            f"{album_ready:,} ready · {album_unresolved:,} awaiting DSM index"
+            if album_pending > 0
+            else ""
+        )
         if not settings.synology_api_enabled:
             alb_state = "disabled"
             alb_wait = "Synology Photos API disabled in Settings"
         elif album_paused:
             alb_state = "paused"
-            alb_wait = "Album sync paused by user"
+            alb_wait = f"Album sync paused by user ({readiness_note})" if readiness_note else "Album sync paused by user"
         elif active_state == "syncing_albums":
             alb_state = "running"
-            alb_wait = ""
+            alb_wait = readiness_note
         elif is_paused:
             alb_state = "paused"
             alb_wait = "Worker paused by user"
         elif album_pending > 0:
             alb_state = "queued"
-            if active_state not in {"idle", "paused", "error"}:
-                alb_wait = f"Waiting for {_active_label(active_state)} slice to finish"
+            if active_state not in {"idle", "queued", "paused", "error"}:
+                alb_wait = f"Waiting for {_active_label(active_state)} slice · {readiness_note}"
             elif priority == "ocr_first" and settings.ocr_enabled and ocr_pending > 0:
-                alb_wait = "Queued after Offline OCR (OCR First priority)"
+                alb_wait = f"Queued after OCR slice · {readiness_note}"
             else:
-                alb_wait = "Queued for next bounded slice (250 items/cycle)"
+                alb_wait = f"Next bounded slice in seconds · {readiness_note}"
         else:
             alb_state = "done"
             alb_wait = ""
@@ -335,6 +342,8 @@ class MigrationPipeline:
             "state": alb_state,
             "done": int(prog["processed_files"]) if active_state == "syncing_albums" else album_synced,
             "total": int(prog["total_files"]) if active_state == "syncing_albums" else album_total,
+            "ready": album_ready,
+            "unresolved": album_unresolved,
             "batch_done": int(prog["batch_processed"]) if active_state == "syncing_albums" else 0,
             "batch_total": int(prog["batch_total"]) if active_state == "syncing_albums" else 0,
             "rate_per_min": float(prog["items_per_min"]) if active_state == "syncing_albums" else 0.0,
@@ -662,67 +671,177 @@ class MigrationPipeline:
                                 summary["errors"] += 1
 
                 # 3. Bounded Album Sync & Offline OCR slices in configured priority order
-                priority = self.get_stage_priority()
-                album_paused = self.is_album_sync_paused()
-
-                def _run_albums_slice() -> None:
-                    if not settings.synology_api_enabled or album_paused or _should_stop():
-                        return
-                    limit = 500 if priority == "albums_first" else album_slice_items
-                    synced_count = self.sync_pending_albums(
-                        stop_event=stop_event,
-                        pause_check=pause_check,
-                        max_items=limit,
-                        max_seconds=album_slice_seconds,
-                    )
-                    summary["albums_synced"] = synced_count
-
-                def _run_ocr_slice() -> None:
-                    if not settings.ocr_enabled or _should_stop():
-                        return
-                    limit = max(ocr_slice_items, 50) if priority == "ocr_first" else ocr_slice_items
-                    try:
-                        ocr_stats = self.run_ocr_pass(
-                            stop_event=stop_event,
-                            pause_check=pause_check,
-                            max_items=limit,
-                        )
-                        summary["ocr_processed"] = ocr_stats["processed"]
-                    except Exception as exc:
-                        err_msg = f"OCR pass failed: {exc}"
-                        self._log("ERROR", "ocr", err_msg)
-                        self._set_progress(last_error=err_msg)
-                        summary["errors"] += 1
-
-                if priority == "ocr_first":
-                    _run_ocr_slice()
-                    _run_albums_slice()
-                else:
-                    _run_albums_slice()
-                    _run_ocr_slice()
+                slice_summary = self._run_stage_slices_locked(
+                    stop_event=stop_event,
+                    pause_check=pause_check,
+                    album_slice_items=album_slice_items,
+                    album_slice_seconds=album_slice_seconds,
+                    ocr_slice_items=ocr_slice_items,
+                )
+                summary["albums_synced"] = slice_summary["albums_synced"]
+                summary["ocr_processed"] = slice_summary["ocr_processed"]
+                summary["errors"] += slice_summary["errors"]
 
                 # 4. Annual Google Takeout renewal check
                 self._check_renewal_reminder()
 
-                final_state = "paused" if (pause_check is not None and pause_check()) else "idle"
-                self._set_progress(
-                    state=final_state,
-                    current_archive="",
-                    current_step=(
-                        "Worker paused by user"
-                        if final_state == "paused"
-                        else "Idle — waiting for next scheduled poll"
-                    ),
-                    batch_processed=0,
-                    batch_total=0,
-                    last_run_at=utc_now_iso(),
-                )
+                self._set_post_slice_progress(pause_check=pause_check)
             except Exception as exc:
                 err_msg = f"Unexpected pipeline failure: {exc}"
                 self._log("ERROR", "pipeline", err_msg)
                 self._set_progress(state="error", current_step=err_msg, last_error=err_msg)
                 summary["errors"] += 1
 
+            return summary
+
+    def pending_backlog_counts(self) -> dict[str, int]:
+        """Return counts of actionable pending backlog items across enabled, unpaused stages."""
+        settings = self.config_manager.settings
+        stats = self.db.get_stats()
+        ocr_stats = stats.get("ocr") or {}
+
+        albums_pending = 0
+        if settings.synology_api_enabled and not self.is_album_sync_paused():
+            albums_pending = int(stats.get("pending_album_items") or 0)
+
+        ocr_pending = 0
+        if settings.ocr_enabled:
+            ocr_total = int(ocr_stats.get("total") or 0)
+            ocr_done = (
+                int(ocr_stats.get("done") or 0)
+                + int(ocr_stats.get("api_only") or 0)
+                + int(ocr_stats.get("empty") or 0)
+                + int(ocr_stats.get("skipped") or 0)
+            )
+            ocr_errors = int(ocr_stats.get("errors") or 0)
+            ocr_pending = max(0, ocr_total - ocr_done - ocr_errors)
+
+        return {
+            "albums": albums_pending,
+            "albums_ready": int(stats.get("pending_album_ready") or 0),
+            "albums_unresolved": int(stats.get("pending_album_unresolved") or 0),
+            "ocr": ocr_pending,
+            "total": albums_pending + ocr_pending,
+        }
+
+    def has_pending_backlog(self) -> bool:
+        """True when any enabled, unpaused long-running stage still has pending work."""
+        return self.pending_backlog_counts()["total"] > 0
+
+    def _set_post_slice_progress(self, *, pause_check: Callable[[], bool] | None = None) -> None:
+        if pause_check is not None and pause_check():
+            self._set_progress(
+                state="paused",
+                current_archive="",
+                current_step="Worker paused by user",
+                batch_processed=0,
+                batch_total=0,
+                last_run_at=utc_now_iso(),
+            )
+            return
+
+        backlog = self.pending_backlog_counts()
+        if backlog["total"] > 0:
+            parts: list[str] = []
+            if backlog["ocr"] > 0:
+                parts.append(f"{backlog['ocr']:,} OCR")
+            if backlog["albums"] > 0:
+                parts.append(f"{backlog['albums']:,} albums")
+            self._set_progress(
+                state="queued",
+                current_archive="",
+                current_step=f"Yielding briefly before next backlog slice ({' · '.join(parts)} pending)",
+                batch_processed=0,
+                batch_total=0,
+                last_run_at=utc_now_iso(),
+            )
+            return
+
+        self._set_progress(
+            state="idle",
+            current_archive="",
+            current_step="Idle — all queues drained, waiting for next scheduled poll",
+            batch_processed=0,
+            batch_total=0,
+            last_run_at=utc_now_iso(),
+        )
+
+    def _run_stage_slices_locked(
+        self,
+        *,
+        stop_event: threading.Event | None = None,
+        pause_check: Callable[[], bool] | None = None,
+        album_slice_items: int = 250,
+        album_slice_seconds: float = 30.0,
+        ocr_slice_items: int = 25,
+    ) -> dict[str, int]:
+        settings = self.config_manager.settings
+        summary = {"albums_synced": 0, "ocr_processed": 0, "errors": 0}
+
+        def _should_stop() -> bool:
+            return bool(
+                (stop_event is not None and stop_event.is_set())
+                or (pause_check is not None and pause_check())
+            )
+
+        priority = self.get_stage_priority()
+        album_paused = self.is_album_sync_paused()
+
+        def _run_albums_slice() -> None:
+            if not settings.synology_api_enabled or album_paused or _should_stop():
+                return
+            limit = 500 if priority == "albums_first" else album_slice_items
+            summary["albums_synced"] = self.sync_pending_albums(
+                stop_event=stop_event,
+                pause_check=pause_check,
+                max_items=limit,
+                max_seconds=album_slice_seconds,
+            )
+
+        def _run_ocr_slice() -> None:
+            if not settings.ocr_enabled or _should_stop():
+                return
+            limit = max(ocr_slice_items, 50) if priority == "ocr_first" else ocr_slice_items
+            try:
+                ocr_stats = self.run_ocr_pass(
+                    stop_event=stop_event,
+                    pause_check=pause_check,
+                    max_items=limit,
+                )
+                summary["ocr_processed"] = ocr_stats["processed"]
+            except Exception as exc:
+                err_msg = f"OCR pass failed: {exc}"
+                self._log("ERROR", "ocr", err_msg)
+                self._set_progress(last_error=err_msg)
+                summary["errors"] += 1
+
+        if priority == "ocr_first":
+            _run_ocr_slice()
+            _run_albums_slice()
+        else:
+            _run_albums_slice()
+            _run_ocr_slice()
+        return summary
+
+    def run_backlog_slice(
+        self,
+        *,
+        stop_event: threading.Event | None = None,
+        pause_check: Callable[[], bool] | None = None,
+        album_slice_items: int = 250,
+        album_slice_seconds: float = 30.0,
+        ocr_slice_items: int = 25,
+    ) -> dict[str, Any]:
+        """Run one bounded backlog slice (Album Sync + OCR) WITHOUT full NAS discovery/Drive polling."""
+        with self._op_lock:
+            summary = self._run_stage_slices_locked(
+                stop_event=stop_event,
+                pause_check=pause_check,
+                album_slice_items=album_slice_items,
+                album_slice_seconds=album_slice_seconds,
+                ocr_slice_items=ocr_slice_items,
+            )
+            self._set_post_slice_progress(pause_check=pause_check)
             return summary
 
     def run_ocr_pass(

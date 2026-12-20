@@ -376,16 +376,30 @@ class SynologyPhotosClient:
 
     def update_item_description(self, item_id: int, description: str) -> None:
         """Update an indexed item's description in Synology Photos (immediately searchable)."""
-        self._entry_request(
-            f"{self._browse_prefix}.Item",
-            "edit",
-            version=1,
-            params={
-                "id": int(item_id),
-                "description": description,
-            },
-            use_post=True,
-        )
+        preferred = getattr(self, "_item_edit_version", None)
+        versions = [preferred] if preferred is not None else [1, 2, 3]
+        last_exc: Exception | None = None
+        for ver in versions:
+            try:
+                self._entry_request(
+                    f"{self._browse_prefix}.Item",
+                    "edit",
+                    version=int(ver),
+                    params={
+                        "id": int(item_id),
+                        "description": description,
+                    },
+                    use_post=True,
+                )
+                self._item_edit_version = int(ver)
+                return
+            except SynologyAPIError as exc:
+                last_exc = exc
+                if exc.code == 103 and preferred is None:
+                    continue
+                raise
+        if last_exc is not None:
+            raise last_exc
 
     def list_general_tags(self) -> dict[str, int]:
         """Return mapping of {tag_name_lower: tag_id} for Synology Photos General Tags."""

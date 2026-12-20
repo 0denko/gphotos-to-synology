@@ -1496,7 +1496,12 @@ class StateDB:
                 JOIN albums a ON a.id = am.album_id
                 JOIN media_items m ON m.id = am.media_id
                 WHERE am.sync_status IN ('pending', 'error') AND am.retry_count < 20
-                ORDER BY am.album_id, am.media_id
+                ORDER BY
+                    CASE WHEN m.synology_item_id IS NOT NULL THEN 0 ELSE 1 END ASC,
+                    CASE WHEN COALESCE(am.last_error, '') = '' THEN 0 ELSE 1 END ASC,
+                    COALESCE(am.updated_at, '') ASC,
+                    am.album_id ASC,
+                    am.media_id ASC
                 LIMIT ?
                 """,
                 (limit,),
@@ -1598,7 +1603,21 @@ class StateDB:
                 SELECT
                     COUNT(*) AS total_albums,
                     (SELECT COUNT(*) FROM album_memberships WHERE sync_status = 'synced') AS synced_memberships,
-                    (SELECT COUNT(*) FROM album_memberships WHERE sync_status != 'synced') AS pending_memberships
+                    (SELECT COUNT(*) FROM album_memberships WHERE sync_status != 'synced') AS pending_memberships,
+                    (
+                        SELECT COUNT(*)
+                        FROM album_memberships am
+                        JOIN media_items m ON m.id = am.media_id
+                        WHERE am.sync_status IN ('pending', 'error') AND am.retry_count < 20
+                          AND m.synology_item_id IS NOT NULL
+                    ) AS pending_ready,
+                    (
+                        SELECT COUNT(*)
+                        FROM album_memberships am
+                        JOIN media_items m ON m.id = am.media_id
+                        WHERE am.sync_status IN ('pending', 'error') AND am.retry_count < 20
+                          AND m.synology_item_id IS NULL
+                    ) AS pending_unresolved
                 FROM albums
                 """
             ).fetchone()
@@ -1628,6 +1647,8 @@ class StateDB:
                 "total_albums": int(album_row["total_albums"] or 0),
                 "synced_album_items": int(album_row["synced_memberships"] or 0),
                 "pending_album_items": int(album_row["pending_memberships"] or 0),
+                "pending_album_ready": int(album_row["pending_ready"] or 0),
+                "pending_album_unresolved": int(album_row["pending_unresolved"] or 0),
                 "quality_upgrades_count": int(upgrade_row["total_upgrades"] or 0),
                 "quarantined_count": int(upgrade_row["quarantined_count"] or 0),
                 "ocr": self.get_ocr_stats(),

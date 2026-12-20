@@ -41,6 +41,7 @@ class OcrRunSummary:
     empty: int = 0
     skipped: int = 0
     errors: int = 0
+    api_errors: int = 0
     propagated_paths: int = 0
     propagation_errors: int = 0
     stopped_early: bool = False
@@ -412,6 +413,7 @@ class OcrWorker:
                         except Exception as exc:
                             api_err = f"Synology API update failed: {exc}"
                             write_err = f"{write_err}; {api_err}" if write_err else api_err
+                            summary.api_errors += 1
                             logger.warning("OCR Synology API update failed for %s: %s", dest_rel, exc)
 
                     if wrote_file:
@@ -434,7 +436,7 @@ class OcrWorker:
                         ocr_status=status,
                         ocr_text=result.text,
                         ocr_tags=result.tags,
-                        ocr_error="" if status in ("done", "api_only") else write_err,
+                        ocr_error=write_err,
                         final_sha256=new_final_sha256,
                         file_size=new_size,
                         file_mtime_ns=new_mtime_ns,
