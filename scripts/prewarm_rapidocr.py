@@ -1,4 +1,4 @@
-"""Pre-warm and smoke-test RapidOCR models using the app's own OcrEngine.
+"""Pre-warm and smoke-test RapidOCR models using the app's own RapidOcrEngine.
 
 Called by `.github/workflows/docker-publish.yml` inside the manylinux build container before
 `PyInstaller --collect-all rapidocr` so both CH and Cyrillic (`eslav_PP-OCRv5_rec_mobile.onnx`)
@@ -9,21 +9,23 @@ from __future__ import annotations
 
 import sys
 
-from gphotos_synology.takeout.ocr import OcrEngine
+from gphotos_synology.takeout.ocr import RapidOcrEngine
 
 
 def main() -> None:
-    engine = OcrEngine(languages=("en", "cyrillic", "zh"))
-    if not engine.ensure_loaded():
-        sys.exit(f"OcrEngine failed to load: {engine.engine_health()}")
+    engine = RapidOcrEngine(languages={"en", "cyrillic", "zh"})
+    try:
+        loaded = engine._ensure_loaded()
+    except Exception as exc:
+        sys.exit(f"RapidOcrEngine failed to load: {exc}; health={engine.engine_health()}")
 
     health = engine.engine_health()
-    engines = health.get("engines") or {}
-    unhealthy = [name for name, info in engines.items() if not info.get("healthy", True)]
-    if unhealthy or not {"zh", "cyrillic"}.issubset(engines.keys()):
+    loaded_keys = {key for key, _ in loaded}
+    errors = health.get("errors") or {}
+    if errors or not {"zh", "cyrillic"}.issubset(loaded_keys):
         sys.exit(f"RapidOCR pre-warm smoke test failed: health={health}")
 
-    print(f"RapidOCR models verified & pre-bundled via app OcrEngine: {sorted(engines.keys())}")
+    print(f"RapidOCR models verified & pre-bundled via app RapidOcrEngine: {sorted(loaded_keys)}")
 
 
 if __name__ == "__main__":
