@@ -1266,3 +1266,8 @@ Fix spec in issue #24: pin cyrillic engine to PPOCRV5 and bundle eslav_PP-OCRv5_
 ## 2026-12-19 (Bingo) — Issue #25: native DSM restyle
 
 Owner compared dashboard screenshots against native DSM apps (Control Panel, File Station, Synology Photos) and asked why ours stands out. Filed issue #25: restyle to native DSM light look by default (white surfaces, DSM typography/density, flat tabs, light cards, Synology blue accents, native buttons/tables/toasts), keep dark as persisted Settings option, accessibility + mobile, no functionality changes, before/after screenshots in PR.
+
+
+## 2026-12-19 — Bingo: DSM-native restyle spec expanded (issue #25)
+
+Owner screenshots of native DSM apps (Control Panel, File Station, Synology Photos, Storage Analyzer, OAuth Service, Resource Monitor) next to our dark dashboard: restyle to native DSM look so it doesn't stand out. Detailed spec posted as issue #25 comment https://github.com/0denko/gphotos-to-synology/issues/25#issuecomment-7878270270 — design tokens (white surfaces, Synology blue, 13px dense typography, hairline dividers), component mapping per native pattern (flat underline tabs, File Station toolbar/tables, Storage Analyzer progress/pagination, OAuth sidebar nav, Photos search/grid, Resource Monitor bars, white toasts/dialogs), dark theme kept as persisted Settings option via CSS variables, mobile breakpoints (390px), accessibility, side-by-side screenshot acceptance vs Control Panel/File Station/OAuth/Storage Analyzer. Pure restyle, no functionality changes.
