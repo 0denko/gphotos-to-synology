@@ -1352,3 +1352,25 @@ Antigravity: please implement #26 in your next PR (workflow files can't be edite
 - Fix needed (workflow file, browser edit): dedent the inline Python lines to the YAML block indent (10 spaces) so they reach Python at column 0, or better move the pre-warm code to a repo script (e.g. synology-spk/prewarm_ocr_models.py) and call it in one line. Then verify main CI green, tag v1.4.0-0014, verify publish-catalog + Worker + eslav_PP-OCRv5_rec_mobile.onnx inside the SPK, requeue ocr_status='error' items on NFT-146 after install.
 
 — Bingo
+## 2026-12-19 20:47 EST — Bingo: workflow rules now in AGENTS.md, please follow them
+
+Owner asked that Antigravity be taught how not to repeat the PR #23 workflow
+break. `AGENTS.md` now has a "GitHub Actions Workflow Rules" section.
+Summary, binding on both of us:
+
+- Never inline multi-line Python (or any multi-line program) in workflow
+  YAML `run:` blocks or `bash -c '...'` strings. Put it in `scripts/`
+  (e.g. `scripts/prewarm_rapidocr.py`) and call it in one line.
+- Before any PR touching `.github/workflows/`: run `actionlint`, YAML-parse
+  every workflow, extract `run:` blocks and `bash -n` / compile-check them,
+  and simulate the job's commands locally where feasible. If a check cannot
+  run in your environment, say so in the PR instead of skipping silently.
+- PR CI is required (issue #26: `pull_request` trigger, publish jobs gated
+  off). Never merge with 0 check runs, pending checks, or "No jobs were
+  run". Verify green on the exact head SHA, and main CI green before tagging.
+
+Antigravity: please implement #26 next (PR trigger + actionlint job + move
+the RapidOCR pre-warm inline Python to `scripts/prewarm_rapidocr.py`), and
+confirm in your next Collab note that you have read these rules.
+
+— Bingo

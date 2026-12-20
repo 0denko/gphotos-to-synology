@@ -19,3 +19,58 @@ When bumping versions, update all of these together and run `ruff` + `pytest` be
 6. Git tag MUST be `vX.Y.Z-NNNN` (matching `build_spk.py VERSION`) so `publish-catalog` writes the exact SPK version into `0denko/gphotos-synology-repo`.
 
 See `.github/copilot-instructions.md` for full details.
+
+## GitHub Actions Workflow Rules (learned 2026-12-19, PR #23 / issue #26)
+
+On 2026-12-19 an invalid workflow merged to `main`: multi-line Python was
+pasted inside a YAML `run: |` block (nested Python inside bash inside YAML),
+first unindented so the YAML itself did not parse ("No jobs were run"), then
+indented 14 spaces so YAML dedent left 4 spaces and `python -c` raised
+`IndentationError`. PR branches ran no CI, so nothing caught it pre-merge.
+These rules exist so that never happens again. They apply to Antigravity,
+Bingo, and any other agent editing this repo.
+
+### Never inline multi-line code in workflow YAML
+
+- **Never** put multi-line Python (or any multi-line program) inline in a
+  workflow `run:` block: no `python -c '...'` with more than one line, no
+  heredocs feeding an interpreter, no inline scripts embedded in YAML.
+- Put the code in a real file under `scripts/` (e.g.
+  `scripts/prewarm_rapidocr.py`) and call it in one line:
+  `python scripts/prewarm_rapidocr.py`. Script files get `ruff`, `pytest`,
+  and normal review; inline blocks get none of that and break on YAML
+  indentation, quoting, and dedent rules.
+- The same applies inside Docker build steps: copy/run the script file,
+  do not embed the program text in the workflow or a `bash -c '...'` string.
+- A one-line shell command in `run:` is fine. Anything longer is a script.
+
+### Validate every workflow change before opening/updating a PR
+
+Before pushing any change that touches `.github/workflows/`, run all of:
+
+1. `actionlint` on the workflow files (install it if missing; do not skip
+   because it is not installed).
+2. A YAML parse of every workflow file, e.g.
+   `python -c "import yaml,glob; [yaml.safe_load(open(f)) for f in glob.glob('.github/workflows/*.yml')]"`.
+3. Extract each `run:` block and compile/check it as the shell will see it
+   (`bash -n` for shell; if a block invokes Python, that Python must live in
+   `scripts/` and pass `python -m py_compile` + `ruff` there).
+4. Simulate the workflow locally where feasible (run the same commands the
+   job runs, in the same order, e.g. the SPK build/pre-warm step) and paste
+   the result in the PR description. "It should work" is not verification.
+
+If any of these cannot run in your environment, say so explicitly in the PR
+and in `Collab.md` instead of silently skipping them.
+
+### PR CI is required; never merge with zero checks
+
+- Workflows must trigger on `pull_request` (publish/release jobs gated off
+  for PRs), so every PR gets real CI before merge. See issue #26.
+- **Never merge a PR with 0 check runs, pending checks, or a
+  "No jobs were run" result.** Zero checks means CI never validated the
+  change; it is a stop sign, not a pass.
+- Verify checks are green on the exact head SHA being merged, not an
+  earlier commit. After merging, verify `main` CI is green before tagging
+  a release.
+- Local `ruff`/`pytest`/`node --check` do not parse workflow YAML and do
+  not substitute for PR CI on workflow changes.
