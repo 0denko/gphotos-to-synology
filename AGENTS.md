@@ -7,16 +7,26 @@
 - **Before starting work:** Fetch/pull `origin/main` and check the latest entries at the bottom of `Collab.md` for pending requests, reviews, or handoffs from the other agent.
 - **When finishing work:** Append a dated, signed note to `Collab.md` summarizing what changed, verification results, and any next steps or questions for the other agent, and commit it with your changes.
 
+## Workflow Validation & Merge Discipline
+
+- **Workflow edits (`.github/workflows/**`):** Always validate workflow YAML locally (parse with `yaml.safe_load` and run `actionlint` if installed) before pushing, and record that check in the PR / `Collab.md` note. Never inline multi-line Python/shell inside nested YAML `run:` blocks — put scripts in `scripts/` and call them in one line.
+- **Never merge with 0 checks:** Never merge a PR with 0 check runs, pending checks, or `"No jobs were run."` Zero checks = hard stop (investigate why). Before merging, verify `check_runs > 0` and all required checks (`actionlint`, `test`) are green on the exact head SHA.
+
 ## Version-Bump & Release Checklist
 
 When bumping versions, update all of these together and run `ruff` + `pytest` before tagging:
 
 1. `pyproject.toml` (`version`) + run `uv lock` to update `uv.lock`
-2. `src/gphotos_synology/__init__.py` (`__version__`, e.g. `1.3.0-0009`)
+2. `src/gphotos_synology/__init__.py` (`__version__`, e.g. `1.4.0-0014`)
 3. `synology-spk/build_spk.py` (`VERSION`, matching `__version__`)
 4. Version-pin tests: `tests/e2e/test_tier1_features.py` (`test_t1_e1_*`, `test_t1_e6_*`) and `tests/e2e/test_tier4_workloads.py` (`test_t4_w6_*`)
-5. Updater mock "newer release" tags in `tests/test_updater.py`, `tests/e2e/test_tier3_interactions.py`, and `tests/e2e/test_tier4_workloads.py` (must be strictly newer than `X.Y.Z`)
+5. Updater mock "newer release" tags in `tests/test_updater.py`, `tests/e2e/test_tier1_features.py`, `tests/e2e/test_tier3_interactions.py`, and `tests/e2e/test_tier4_workloads.py` (must be strictly newer than `X.Y.Z`)
 6. Git tag MUST be `vX.Y.Z-NNNN` (matching `build_spk.py VERSION`) so `publish-catalog` writes the exact SPK version into `0denko/gphotos-synology-repo`.
+7. Release gates:
+   - [ ] Workflow YAML parses / `actionlint` clean (if workflows touched)
+   - [ ] PR checks (`actionlint`, `test`) green on head SHA before merge (0 checks = do not merge)
+   - [ ] `main` CI green after merge **before** tagging
+   - [ ] Tag run green incl. `publish-catalog`; release assets + catalog/Worker verified serving the new version
 
 See `.github/copilot-instructions.md` for full details.
 
