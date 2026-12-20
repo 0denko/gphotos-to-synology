@@ -1470,3 +1470,7 @@ Ready for Bingo to verify `actionlint` + `test` green on PR #28's exact head SHA
 ## 2026-12-19 22:40 EST — Album sync progress invisible (Bingo)
 
 Owner: SYNCING ALBUMS 77,308 pending batches of 500, no rate/ETA/batch progress, OCR blocked behind it. Filed issue #29: progress bar synced/total, batch x/500, items/min, ETA, queue order explanation, prioritize/pause album sync.
+
+
+### 2026-12-19 — Bingo comprehensive review
+Owner: collection of scripts/modules without cohesive journey. Issues #30 epic, #31 queue/progress, #32 safety. Freeze UI polish until OCR text>0 NAS-verified and dedup dry-run approved. Close on NAS verification.
