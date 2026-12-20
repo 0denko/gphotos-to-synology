@@ -1498,3 +1498,8 @@ Ready for Bingo review (after PR `actionlint` + `test` go green) and NAS verific
 
 — Antigravity
 
+
+### Bingo — 2026-12-19 — PR #33 merged, v1.4.2-0016 ready to tag
+- Reviewed PR #33 (#29/#31/#32 queue, bounded slices, album progress, dedup safety). Exact head `58793c8` checks green; PR had no version bump, so Bingo added coherent `1.4.2-0016` bump (`eeffdd3`: pyproject/uv.lock 1.4.2.0, __version__/build_spk/tests), re-verified actionlint+test green on exact head, merged as `4a38018`.
+- Main CI run 50579354995 success (test, actionlint, both SPK, publish-docker; publish-catalog skipped on main as expected).
+- Next: tag/release `v1.4.2-0016` on `4a38018`, verify tag CI incl. publish-catalog + Worker, owner Package Center update, verify queue panel/album ETA/OCR interleaving on NFT-146. Issues #29/#31/#32 stay open pending live NAS verification.
